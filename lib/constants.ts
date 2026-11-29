@@ -169,6 +169,8 @@ export const DOCUMENT_TYPE = {
   CERT_CAREER: "CERT_CAREER", // 경력증명서
   CERT_RELEASE: "CERT_RELEASE", // 해촉증명서 — 위탁계약(프리랜서) 종료 증명
   CERT_INCOME: "CERT_INCOME", // 소득금액증명(참고용)
+  CONFIRM_BIZ_INCOME: "CONFIRM_BIZ_INCOME", // 사업소득세(3.3%) 신청 확인서 — 입사 시 양식(단독 발급)
+  CONFIRM_BIZ_INCOME_RE: "CONFIRM_BIZ_INCOME_RE", // 같은 확인서 — 계약 중 재확인
 } as const;
 export type DocumentType = keyof typeof DOCUMENT_TYPE;
 
@@ -184,6 +186,8 @@ export const DOCUMENT_TYPE_LABEL: Record<string, string> = {
   CERT_CAREER: "경력증명서",
   CERT_RELEASE: "해촉증명서",
   CERT_INCOME: "소득금액증명",
+  CONFIRM_BIZ_INCOME: "3.3% 신청 확인서",
+  CONFIRM_BIZ_INCOME_RE: "3.3% 확인서(재확인)",
 };
 
 /** 급여 기록 상태 — 발송(SENT) 시 자동 잠금(재계산·공제수정 불가) */

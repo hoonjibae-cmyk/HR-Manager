@@ -17,6 +17,9 @@ import RatioContractField from "./RatioContractField";
 import { ratioFormSwitch } from "@/lib/ratio-employee";
 import NonCompeteField from "./NonCompeteField";
 import NonCompeteRatioField from "./NonCompeteRatioField";
+import InsuredWageField from "./InsuredWageField";
+import HiddenAllowanceNotice from "./HiddenAllowanceNotice";
+import { insuredWageApplies, insuredWageRequired, insuredWageError } from "@/lib/insured-wage";
 import { probationMonthOptions, probationOptionLabel } from "@/lib/probation";
 
 export interface ContractSnapshot {
@@ -54,6 +57,8 @@ export interface ContractSnapshot {
   nonCompetePay: number | null;
   /** 경업금지 보상금 비율(위탁, 0.03 = 3%) — 있으면 위탁계약서 제5조·제7조에 보상금 조항이 들어간다 */
   nonCompeteRatio: number | null;
+  /** 4대보험 기준 시급 — 3.3% 시급제 근로계약만. 있으면 근로계약서 제4조 ① 아래에 찍힌다 */
+  insuredHourlyWage: number | null;
   note: string;
 }
 
@@ -95,6 +100,7 @@ export default function ContractEditForm({
     nonCompetePay: contract.nonCompetePay ?? "",
     nonCompeteRatio:
       contract.nonCompeteRatio != null ? Math.round(contract.nonCompeteRatio * 10000) / 100 : "",
+    insuredHourlyWage: (contract.insuredHourlyWage ?? "") as number | "",
   });
   const set = (k: string, v: any) => setF((p: any) => ({ ...p, [k]: v }));
   // 완전비율제는 계약 형태(위탁/근로)로, 그 밖은 위탁 체크칸으로 위탁 여부가 정해진다
@@ -118,6 +124,10 @@ export default function ContractEditForm({
     schedule: parseSchedule(schedule ?? "[]"),
   };
 
+  // 4대보험 기준 시급 — 3.3% 로 맺는 시급제 근로계약만. 수정에서는 필수로 막지 않는다(옛 계약 오타 정정)
+  const iwShape = { payScheme: f.payScheme, incomeType: f.incomeType, isContractor: contractorNow };
+  const iwApplies = insuredWageApplies(iwShape);
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setErr("");
@@ -128,6 +138,10 @@ export default function ContractEditForm({
     if (ncrApplies) {
       const ncrErr = nonCompeteRatioError(ncrFrac, ratioFrac, ratioWorker);
       if (ncrErr) return setErr(ncrErr);
+    }
+    if (iwApplies) {
+      const iwErr = insuredWageError(f.insuredHourlyWage === "" ? null : f.insuredHourlyWage);
+      if (iwErr) return setErr(iwErr);
     }
     setSaving(true);
     const res = await fetch(`/api/contracts/${contract.id}`, {
@@ -161,6 +175,8 @@ export default function ContractEditForm({
         fixedNightHours: f.fixedNightHours === "" ? null : Number(f.fixedNightHours),
         nonCompetePay: ncApplies && f.nonCompetePay !== "" ? Number(f.nonCompetePay) : null,
         nonCompeteRatio: ncrApplies && ncrFrac != null ? ncrFrac : null,
+        // 대상이 아닌 계약으로 바꾸면 지운다(서버도 같은 규칙) — 4대보험 계약서에 3.3% 문구가 남지 않게
+        insuredHourlyWage: iwApplies && f.insuredHourlyWage !== "" ? Number(f.insuredHourlyWage) : null,
         note: f.note || null,
       }),
     });
@@ -243,6 +259,7 @@ export default function ContractEditForm({
             value={ratioWorker ? "EMPLOYEE" : f.incomeType}
             // 비율제 근로계약은 4대보험이 전제다(서버도 근로소득으로 맞춘다)
             disabled={ratioWorker}
+            // 수정에서는 세무구분만 바꾼다 — 식대는 건드리지 않는다(월급제는 칸에서 직접 고치고, 시급제는 칸이 없다)
             onChange={(e) => set("incomeType", e.target.value)}
           >
             {Object.entries(INCOME_TYPE_LABEL).map(([k, v]) => (
@@ -316,6 +333,14 @@ export default function ContractEditForm({
         )}
         <L label="비고"><input className="input" value={f.note} onChange={(e) => set("note", e.target.value)} /></L>
       </div>
+      {/* 시급제에 화면에 없는 수당이 저장돼 있으면 드러낸다 — 시급 위에 따로 지급된다 */}
+      <HiddenAllowanceNotice
+        payScheme={f.payScheme}
+        positionAllow={f.positionAllow}
+        mealAllow={f.mealAllow}
+        carAllow={f.carAllow}
+        onClear={() => setF((p: any) => ({ ...p, positionAllow: 0, mealAllow: 0, carAllow: 0 }))}
+      />
       {f.payScheme === "RATIO" ? (
         <RatioContractField
           employee={!!f.ratioEmployee}
@@ -337,6 +362,14 @@ export default function ContractEditForm({
       )}
       {isMonthly && !f.isContractor && f.payScheme !== "RATIO" && (
         <FixedHoursFields f={f} set={set} />
+      )}
+      {iwApplies && (
+        <InsuredWageField
+          value={f.insuredHourlyWage}
+          onChange={(v) => set("insuredHourlyWage", v)}
+          baseWage={f.baseWage}
+          required={insuredWageRequired(department, iwShape)}
+        />
       )}
       {ncApplies && (
         <NonCompeteField

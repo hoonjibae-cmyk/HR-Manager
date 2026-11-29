@@ -5,6 +5,7 @@
 // 급여형태("월급제"/"MONTHLY"), 위탁비율("50%" / 50 / 0.5), 금액("3,000,000" / "300만").
 
 import * as XLSX from "xlsx";
+import { defaultIncomeType } from "./insured-wage";
 
 export interface ImportRow {
   rowNo: number; // 엑셀 행 번호 (오류 안내용)
@@ -295,8 +296,15 @@ export function parseEmployeeWorkbook(
       warnings.push("급여형태를 알 수 없어 월급제로 등록합니다");
     }
     const incomeType = toIncomeType(get("incomeType"));
+    // 세무구분이 비면 부서의 기본값 — 조교팀은 3.3%(사업소득), 그 밖은 4대보험(등록 화면과 같은 규칙).
+    // 어느 쪽으로 넣는지 미리보기에 적는다(조용히 정하지 않는다).
+    const incomeFallback = defaultIncomeType(String(get("department") ?? ""));
     if (!incomeType && !fillMode) {
-      warnings.push("세무구분을 알 수 없어 4대보험으로 등록합니다");
+      warnings.push(
+        incomeFallback === "FREELANCE"
+          ? "세무구분을 알 수 없어 조교팀 기본값인 3.3%(사업소득)로 등록합니다"
+          : "세무구분을 알 수 없어 4대보험으로 등록합니다"
+      );
     }
 
     const scheme = payScheme ?? "MONTHLY";
@@ -353,7 +361,7 @@ export function parseEmployeeWorkbook(
       bankAccount: str("bankAccount"),
       hireDate: hireDate ?? "",
       resignDate,
-      incomeType: incomeType ?? "EMPLOYEE",
+      incomeType: incomeType ?? incomeFallback,
       payScheme: scheme,
       baseWage,
       positionAllow: toAmount(get("positionAllow")),
@@ -361,7 +369,7 @@ export function parseEmployeeWorkbook(
       // 시급제·완전비율제는 식대를 따로 두지 않으므로 자동으로 붙이지 않는다.
       mealAllow:
         String(get("mealAllow") ?? "").trim() === ""
-          ? (incomeType ?? "EMPLOYEE") === "EMPLOYEE" &&
+          ? (incomeType ?? incomeFallback) === "EMPLOYEE" &&
             (scheme === "MONTHLY" || scheme === "INCENTIVE")
             ? 200000
             : 0

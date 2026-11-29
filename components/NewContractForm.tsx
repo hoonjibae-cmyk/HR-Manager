@@ -19,6 +19,15 @@ import RatioContractField from "./RatioContractField";
 import { ratioFormSwitch } from "@/lib/ratio-employee";
 import NonCompeteField from "./NonCompeteField";
 import NonCompeteRatioField from "./NonCompeteRatioField";
+import InsuredWageField from "./InsuredWageField";
+import HiddenAllowanceNotice from "./HiddenAllowanceNotice";
+import {
+  insuredWageApplies,
+  insuredWageRequired,
+  insuredWageError,
+  mealAllowOnIncomeSwitch,
+  INSURED_WAGE_REQUIRED_MESSAGE,
+} from "@/lib/insured-wage";
 import { PROBATION_MONTHS, probationTimeline } from "@/lib/probation";
 
 /** 계약 단계별 수습 기본값 — 신규(단기/파트)만 수습 포함, 갱신·정규는 제외 */
@@ -51,7 +60,12 @@ interface EmpSnapshot {
   ratioEmployee?: boolean;
   /** 근로소득 상한(월) — 비율제 근로계약만 */
   ratioWageCap?: number | null;
-  /** 교수부면 보상금이 필수다 */
+  /**
+   * 4대보험 기준 시급 — **지금 계약**(지배 계약, 입사 전이면 첫 계약)의 값. 카드에는 거울이 없어 화면이 계약에서
+   * 읽어 넘긴다. 3.3% 로 잇는 갱신 계약에는 그대로 이어 적고, 4대보험으로 바꾸는 계약에는 시급으로 권한다
+   */
+  insuredHourlyWage?: number | null;
+  /** 교수부면 보상금이, 조교팀이면 4대보험 기준 시급이 필수다 */
   department?: string | null;
   /** 근로시간표(JSON) — 보상금 미리보기의 기본급 산정시간 환산용 */
   schedule?: string;
@@ -96,6 +110,8 @@ export default function NewContractForm({ emp }: { emp: EmpSnapshot }) {
     nonCompeteRatio:
       emp.nonCompeteRatio != null ? Math.round(emp.nonCompeteRatio * 10000) / 100 : ("" as number | ""),
     skipNonCompete: false,
+    insuredHourlyWage: (emp.insuredHourlyWage ?? "") as number | "",
+    skipInsuredWage: false,
     position: emp.position ?? "",
     duty: emp.duty ?? "",
     note: "",
@@ -133,6 +149,21 @@ export default function NewContractForm({ emp }: { emp: EmpSnapshot }) {
     (ncApplies && ncRequired && !(Number(f.nonCompetePay) > 0)) ||
     (ncrApplies && ncrRequired && !(ncrFrac && ncrFrac > 0));
 
+  // 4대보험 기준 시급 — 3.3% 로 맺는 시급제 근로계약만. 조교팀은 필수(서버도 같은 함수로 다시 막는다)
+  const iwShape = { payScheme: f.payScheme, incomeType: f.incomeType, isContractor: contractorNow };
+  const iwApplies = insuredWageApplies(iwShape);
+  const iwRequired = insuredWageRequired(emp.department, iwShape);
+  const iwMissing = iwRequired && !(Number(f.insuredHourlyWage) > 0);
+  // 3.3% → 4대보험으로 바꾸는 계약 — 지금 계약서에 정해 둔 4대보험 기준 시급을 시급으로 권한다
+  const convertWage =
+    f.payScheme === "HOURLY" &&
+    !contractorNow &&
+    f.incomeType === "EMPLOYEE" &&
+    emp.incomeType === "FREELANCE" &&
+    (emp.insuredHourlyWage ?? 0) > 0
+      ? emp.insuredHourlyWage ?? 0
+      : 0;
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setErr("");
@@ -146,6 +177,11 @@ export default function NewContractForm({ emp }: { emp: EmpSnapshot }) {
     }
     if (ncMissing && !f.skipNonCompete)
       return setErr(ncrApplies ? nonCompeteRatioRequiredMessage(ratioWorker) : NON_COMPETE_REQUIRED_MESSAGE);
+    if (iwApplies) {
+      const iwErr = insuredWageError(f.insuredHourlyWage === "" ? null : f.insuredHourlyWage);
+      if (iwErr) return setErr(iwErr);
+    }
+    if (iwMissing && !f.skipInsuredWage) return setErr(INSURED_WAGE_REQUIRED_MESSAGE);
     setSaving(true);
     const res = await fetch("/api/contracts", {
       method: "POST",
@@ -180,6 +216,9 @@ export default function NewContractForm({ emp }: { emp: EmpSnapshot }) {
         nonCompetePay: ncApplies && f.nonCompetePay !== "" ? Number(f.nonCompetePay) : null,
         nonCompeteRatio: ncrApplies && ncrFrac != null ? ncrFrac : null,
         skipNonCompete: ncMissing ? !!f.skipNonCompete : false,
+        // 대상이 아닌 계약(4대보험·월급제·위탁)이면 보내지 않는다 — 서버도 지운다
+        insuredHourlyWage: iwApplies && f.insuredHourlyWage !== "" ? Number(f.insuredHourlyWage) : null,
+        skipInsuredWage: iwMissing ? !!f.skipInsuredWage : false,
         position: f.position,
         duty: f.duty,
         note: f.note || null,
@@ -260,8 +299,13 @@ export default function NewContractForm({ emp }: { emp: EmpSnapshot }) {
             disabled={ratioWorker}
             onChange={(e) => {
               const v = e.target.value;
-              // 4대보험 직원은 식대 20만원 포함이 기본 규칙 (전환 시 자동 반영, 수정 가능)
-              setF((p) => ({ ...p, incomeType: v, mealAllow: v === "EMPLOYEE" ? 200000 : 0 }));
+              // 4대보험 직원은 식대 20만원 포함이 기본 규칙 (전환 시 자동 반영, 수정 가능) — 식대 칸이 보이는
+              // 월급제·인센티브만. 시급제에는 칸이 없어 채우면 보이지 않는 값이 시급 위에 얹힌다
+              setF((p) => ({
+                ...p,
+                incomeType: v,
+                mealAllow: mealAllowOnIncomeSwitch({ to: v, payScheme: p.payScheme, current: p.mealAllow }),
+              }));
             }}
           >
             {Object.entries(INCOME_TYPE_LABEL).map(([k, v]) => (
@@ -350,6 +394,32 @@ export default function NewContractForm({ emp }: { emp: EmpSnapshot }) {
         <L label="업무내용"><input className="input" value={f.duty} onChange={(e) => set("duty", e.target.value)} /></L>
       </div>
 
+      {/* 시급제에 화면에 없는 수당이 이어져 오면(카드에 남은 값) 드러낸다 — 시급 위에 따로 지급된다 */}
+      <HiddenAllowanceNotice
+        payScheme={f.payScheme}
+        positionAllow={f.positionAllow}
+        mealAllow={f.mealAllow}
+        carAllow={f.carAllow}
+        onClear={() => setF((p) => ({ ...p, positionAllow: 0, mealAllow: 0, carAllow: 0 }))}
+      />
+      {convertWage > 0 &&
+        (Number(f.baseWage) === convertWage ? (
+          <p className="text-[11px] text-slate-500 break-keep">
+            지금 계약서의 <b>4대보험 기준 시급 {convertWage.toLocaleString()}원</b>을 이 계약의 시급으로 적었습니다.
+          </p>
+        ) : (
+          <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 break-keep">
+            지금 계약서에 <b>4대보험 기준 시급 {convertWage.toLocaleString()}원</b>이 정해져 있습니다(제4조). 3.3% 에서
+            4대보험으로 바꾸는 계약이면 시급을 이 금액으로 적으세요.{" "}
+            <button
+              type="button"
+              className="underline font-semibold text-brand-700"
+              onClick={() => set("baseWage", convertWage)}
+            >
+              시급에 {convertWage.toLocaleString()}원 적용
+            </button>
+          </div>
+        ))}
       {f.payScheme === "RATIO" ? (
         <RatioContractField
           employee={f.ratioEmployee}
@@ -371,6 +441,16 @@ export default function NewContractForm({ emp }: { emp: EmpSnapshot }) {
       )}
       {isMonthly && !f.isContractor && f.payScheme !== "RATIO" && (
         <FixedHoursFields f={f} set={set} />
+      )}
+      {iwApplies && (
+        <InsuredWageField
+          value={f.insuredHourlyWage}
+          onChange={(v) => set("insuredHourlyWage", v)}
+          baseWage={f.baseWage}
+          required={iwRequired}
+          skip={f.skipInsuredWage}
+          onSkip={(v) => set("skipInsuredWage", v)}
+        />
       )}
       {ncApplies && (
         <NonCompeteField

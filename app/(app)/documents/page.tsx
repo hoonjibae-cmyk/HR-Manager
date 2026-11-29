@@ -31,6 +31,7 @@ export default async function DocumentsPage() {
             department: e.department,
             position: e.position,
             contractor: isContractorContract(e),
+            freelance: e.incomeType === "FREELANCE",
           }))}
         />
       </div>

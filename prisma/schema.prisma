@@ -354,6 +354,11 @@ model Contract {
   /// 같은 매출(수강료 입금액)에 곱해 **수수료와 별도로** 지급한다(총액 안에서 떼는 근로계약과 다르다).
   /// 값이 있으면 위탁계약서 제5조·제7조에 보상금 조항이 들어간다. lib/non-compete.ts
   nonCompeteRatio   Float?
+  /// 4대보험 기준 시급(원) — **3.3%(사업소득)로 맺는 시급제 근로계약 전용**. 계약서 제4조 ① 아래에
+  /// 「위 시급은 3.3% 기준 시급이며 4대보험으로 진행할 경우의 시급은 아래 기준을 따른다」와 함께 찍힌다.
+  /// 조교팀은 새 계약마다 필수. 급여 산정에는 쓰지 않는다(4대보험으로 전환하면 새 계약의 baseWage 로 적는다).
+  /// 직원 카드에는 거울을 두지 않는다 — 계약서·확인서 문구에만 쓰는 값이다. lib/insured-wage.ts
+  insuredHourlyWage Int?
 
   status  String  @default("ACTIVE") // ACTIVE | EXPIRED | TERMINATED | DRAFT
   pdfPath String?

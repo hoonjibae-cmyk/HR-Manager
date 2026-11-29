@@ -13,6 +13,7 @@ import { parseSchedule } from "@/lib/constants";
 import { resolveNonCompetePay, resolveNonCompeteRatio } from "@/lib/non-compete";
 import { parseProbationMonths } from "@/lib/probation";
 import { normalizeRatioTerms } from "@/lib/ratio-employee";
+import { resolveInsuredWage } from "@/lib/insured-wage";
 
 export const dynamic = "force-dynamic";
 
@@ -97,7 +98,7 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     const merged = { ...cur, ...data };
     const owner = await prisma.employee.findUnique({
       where: { id: cur.employeeId },
-      select: { schedule: true, payScheme: true },
+      select: { schedule: true, payScheme: true, incomeType: true },
     });
     const scheme = paySchemeOfTemplate(merged.templateKey) ?? owner?.payScheme ?? "MONTHLY";
     // 완전비율제의 위탁/근로(4대보험)·근로소득 상한 — 고친 뒤의 급여형태로 다시 맞춘다.
@@ -137,6 +138,19 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     });
     if (ncr.error) return NextResponse.json({ error: ncr.error }, { status: 400 });
     if (ncr.value !== (cur.nonCompeteRatio ?? null)) data.nonCompeteRatio = ncr.value;
+    // 4대보험 기준 시급 — 고친 뒤의 조건으로 다시 본다. 안 보내면 저장값을 잇고, 4대보험·월급제·위탁으로 바꾸면
+    // 남은 값을 지운다(4대보험 계약서에 3.3% 문구가 남지 않게). 조교팀 필수 여부는 여기서 묻지 않는다 —
+    // 이미 서명한 옛 계약의 오타 정정까지 막게 된다(경업금지 보상금과 같은 규칙).
+    const iw = resolveInsuredWage({
+      raw: "insuredHourlyWage" in body ? body.insuredHourlyWage : undefined,
+      fallback: cur.insuredHourlyWage,
+      payScheme: scheme,
+      // 세무구분이 없는 옛 계약은 카드의 값으로 본다(계약서 문구와 같은 규칙)
+      incomeType: merged.incomeType ?? owner?.incomeType ?? null,
+      isContractor: ratio.isContractor,
+    });
+    if (iw.error) return NextResponse.json({ error: iw.error }, { status: 400 });
+    if (iw.value !== (cur.insuredHourlyWage ?? null)) data.insuredHourlyWage = iw.value;
   }
 
   try {

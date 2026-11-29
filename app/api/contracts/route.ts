@@ -6,6 +6,7 @@ import { templateKeyOf, normalizeContractTimeline, refreshEmployeeCard } from "@
 import { parseSchedule } from "@/lib/constants";
 import { parseProbationMonths, PROBATION_MONTHS } from "@/lib/probation";
 import { normalizeRatioTerms } from "@/lib/ratio-employee";
+import { resolveInsuredWage, insuredWageRequired, INSURED_WAGE_REQUIRED_MESSAGE } from "@/lib/insured-wage";
 import {
   resolveNonCompetePay,
   nonCompeteRequired,
@@ -127,6 +128,30 @@ export async function POST(req: Request) {
       { status: 400 }
     );
 
+  // 4대보험 기준 시급 — 3.3% 로 맺는 시급제 근로계약만. **조교팀은 새 계약마다 반드시 적는다**
+  // (계약서 제4조에 「4대보험으로 진행할 경우의 시급」으로 찍힌다). 넣지 않으려면 화면에서 명시적으로
+  // 체크해야 하고(skipInsuredWage) 작업 이력에 남는다. 요청에 없으면 지금 적용 중인 계약의 값을 잇는다.
+  const prevInsured =
+    body.insuredHourlyWage === undefined
+      ? (
+          await prisma.contract.findFirst({
+            where: { employeeId, status: { not: "DRAFT" }, startDate: { lte: startDate } },
+            orderBy: [{ startDate: "desc" }, { id: "desc" }],
+            select: { insuredHourlyWage: true },
+          })
+        )?.insuredHourlyWage ?? null
+      : null;
+  const insuredShape = { payScheme, incomeType, isContractor };
+  const iw = resolveInsuredWage({ raw: body.insuredHourlyWage, fallback: prevInsured, ...insuredShape });
+  if (iw.error) return NextResponse.json({ error: iw.error }, { status: 400 });
+  const iwMissing = insuredWageRequired(emp.department, insuredShape) && !iw.value;
+  const skipInsuredWage = iwMissing && body.skipInsuredWage === true;
+  if (iwMissing && !skipInsuredWage)
+    return NextResponse.json(
+      { error: INSURED_WAGE_REQUIRED_MESSAGE, code: "INSURED_WAGE_REQUIRED" },
+      { status: 400 }
+    );
+
   try {
     // 1) 새 계약
     const contract = await prisma.contract.create({
@@ -155,6 +180,7 @@ export async function POST(req: Request) {
         ratioPercent,
         ratioMinGuarantee: numOrNull(body.ratioMinGuarantee, emp.ratioMinGuarantee),
         nonCompeteRatio: ncr.value,
+        insuredHourlyWage: iw.value,
         isContractor,
         ratioEmployee,
         ratioWageCap: ratio.ratioWageCap,
@@ -199,6 +225,10 @@ export async function POST(req: Request) {
             ? ` 위탁계약이지만 경업금지 보상금 없이 작성했습니다(관리자 선택).`
             : ` 교수부 계약이지만 경업금지 조항 없이 작성했습니다(관리자 선택).`
           : "") +
+        (iw.value
+          ? ` 3.3% 기준 시급 ${wage.baseWage.toLocaleString()}원 · 4대보험 기준 시급 ${iw.value.toLocaleString()}원.`
+          : "") +
+        (skipInsuredWage ? ` 조교팀 3.3% 계약이지만 4대보험 기준 시급 없이 작성했습니다(관리자 선택).` : "") +
         (closed.length ? ` 직전 계약 ${closed.length}건을 자동 종료했습니다.` : ""),
       meta: {
         contractId: contract.id,
@@ -206,8 +236,10 @@ export async function POST(req: Request) {
         endDate: body.endDate ?? null,
         nonCompetePay: nc.value,
         nonCompeteRatio: ncr.value,
+        ...(iw.value ? { insuredHourlyWage: iw.value } : {}),
         ...(ratioEmployee ? { ratioEmployee: true, ratioWageCap: ratio.ratioWageCap } : {}),
         ...(skipNonCompete ? { skipNonCompete: true } : {}),
+        ...(skipInsuredWage ? { skipInsuredWage: true } : {}),
       },
     });
     return NextResponse.json({ ...contract, closedContractIds: closed }, { status: 201 });

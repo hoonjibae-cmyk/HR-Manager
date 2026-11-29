@@ -123,6 +123,23 @@ describe("parseEmployeeWorkbook", () => {
     expect(rows.map((r) => r.mealAllow)).toEqual([200_000, 200_000, 0, 0, 150_000]);
   });
 
+  it("세무구분이 비면 부서의 기본값 — 조교팀은 3.3%, 그 밖은 4대보험(어느 쪽인지 미리보기에 적는다)", () => {
+    const buf = sheet([
+      ["성명", "부서", "입사일자", "세무구분", "급여형태", "기본급"],
+      ["가상조교", "조교팀", "2026-03-02", "", "시급제", "12000"],
+      ["가상강사", "교수부", "2026-03-02", "", "월급제", "3000000"],
+      ["가상조교둘", "조교팀", "2026-03-02", "4대보험", "시급제", "11000"],
+    ]);
+    const { rows } = parseEmployeeWorkbook(buf);
+    expect(rows.map((r) => r.incomeType)).toEqual(["FREELANCE", "EMPLOYEE", "EMPLOYEE"]);
+    expect(rows[0].warnings).toContain("세무구분을 알 수 없어 조교팀 기본값인 3.3%(사업소득)로 등록합니다");
+    expect(rows[1].warnings).toContain("세무구분을 알 수 없어 4대보험으로 등록합니다");
+    // 적어 넣은 값은 부서와 무관하게 그대로다
+    expect(rows[2].warnings.join(" ")).not.toContain("세무구분을 알 수 없어");
+    // 3.3% 로 들어간 조교에게는 식대 기본값이 붙지 않는다
+    expect(rows[0].mealAllow).toBe(0);
+  });
+
   it("위탁비율 없는 완전비율제는 오류로 잡는다", () => {
     const buf = sheet([
       ["성명", "입사일자", "급여형태", "위탁비율"],

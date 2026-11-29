@@ -24,6 +24,16 @@ import NonCompeteRatioField from "./NonCompeteRatioField";
 import RatioContractField from "./RatioContractField";
 import { ratioFormSwitch, hasSplitIncome } from "@/lib/ratio-employee";
 import { bizIncomeAccountError } from "@/lib/bank-account";
+import InsuredWageField from "./InsuredWageField";
+import {
+  defaultsToFreelance,
+  incomeTypeOnDepartmentChange,
+  insuredWageApplies,
+  insuredWageRequired,
+  insuredWageError,
+  mealAllowOnIncomeSwitch,
+  INSURED_WAGE_REQUIRED_MESSAGE,
+} from "@/lib/insured-wage";
 
 const DAYS: ScheduleDay["day"][] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
@@ -103,6 +113,11 @@ export default function EmployeeForm({
     nonCompetePay: "",
     nonCompeteRatio: "", // 완전비율제(위탁·비율제 근로계약) — % 로 받는다
     skipNonCompete: false,
+    // 초기 계약의 4대보험 기준 시급 — 3.3% 로 맺는 시급제 근로계약만(조교팀 필수). 이후 변경은 계약 이력에서
+    insuredHourlyWage: "",
+    skipInsuredWage: false,
+    // 지금 세무구분이 '조교팀 기본값' 으로 들어간 것인가 — 부서를 다시 바꾸면 되돌리고, 손으로 고르면 내린다
+    incomeAuto: false,
   });
   const [schedule, setSchedule] = useState<ScheduleDay[]>(
     initial?.schedule ? JSON.parse(initial.schedule) : defaultSchedule()
@@ -148,6 +163,12 @@ export default function EmployeeForm({
   const ncMissing =
     (ncRequired && !(Number(f.nonCompetePay) > 0)) || (ncrRequired && !(ncrFrac && ncrFrac > 0));
 
+  // 4대보험 기준 시급 — 초기 계약이 3.3% 시급제 근로계약이면 넣는다. 조교팀은 필수(서버도 다시 막는다)
+  const iwShape = { payScheme: f.payScheme, incomeType: f.incomeType, isContractor: false };
+  const iwApplies = !editing && insuredWageApplies(iwShape);
+  const iwRequired = !editing && insuredWageRequired(f.department, iwShape);
+  const iwMissing = iwRequired && !(Number(f.insuredHourlyWage) > 0);
+
   // 사업소득용 계좌 칸 — 근로소득(이 회사)과 사업소득(별도 사업장)을 함께 받는 직원에게만 보인다
   // (비율제 근로계약 + 근로소득 상한). 이미 값이 있으면 구조가 바뀐 뒤에도 보인다 — 숨기면 지울 길이 없다.
   const showBizAccount =
@@ -177,12 +198,18 @@ export default function EmployeeForm({
     }
     if (ncMissing && !f.skipNonCompete)
       return setErr(ncrRequired ? nonCompeteRatioRequiredMessage(ratioWorker) : NON_COMPETE_REQUIRED_MESSAGE);
+    if (iwApplies) {
+      const iwErr = insuredWageError(f.insuredHourlyWage === "" ? null : f.insuredHourlyWage);
+      if (iwErr) return setErr(iwErr);
+    }
+    if (iwMissing && !f.skipInsuredWage) return setErr(INSURED_WAGE_REQUIRED_MESSAGE);
     setSaving(true);
     // 보수조건은 계약이 정한다 — 수정 모드에서는 인적사항만 보낸다
     const {
       baseWage, positionAllow, mealAllow, carAllow,
       incThreshold, incPerStudent, ratioPercent, payScheme, incomeType, contractEnd,
       nonCompetePay, nonCompeteRatio, skipNonCompete, ratioEmployee, ratioWageCap,
+      insuredHourlyWage, skipInsuredWage, incomeAuto,
       ...personal
     } = f;
     // 칸이 보이지 않는데 값이 남아 있을 수 있다(등록 화면에서 넣었다가 계약 형태를 바꾼 경우) — 보이지 않는 계좌를 저장하지 않는다
@@ -203,6 +230,9 @@ export default function EmployeeForm({
           ...(f.payScheme === "RATIO"
             ? { positionAllow: 0, ...(ratioWorker ? {} : { mealAllow: 0, carAllow: 0 }) }
             : {}),
+          // 시급제에도 직책수당·식대·차량유지비 칸이 없다 — 화면에 없는 기본값(식대 20만)을 저장하면 엔진이 시급 위에
+          // 따로 더한다. 명단 일괄 등록도 시급제에는 식대를 붙이지 않는다(lib/employee-import.ts — 같은 규칙)
+          ...(f.payScheme === "HOURLY" ? { positionAllow: 0, mealAllow: 0, carAllow: 0 } : {}),
           incomeType: ratioWorker ? "EMPLOYEE" : f.incomeType,
           isContractor: f.payScheme === "RATIO" ? !ratioWorker : undefined,
           ratioEmployee: ratioWorker,
@@ -210,6 +240,9 @@ export default function EmployeeForm({
           nonCompetePay: ncApplies && f.nonCompetePay !== "" ? Number(f.nonCompetePay) : null,
           nonCompeteRatio: ncrApplies && ncrFrac != null ? ncrFrac : null,
           skipNonCompete: ncMissing ? !!f.skipNonCompete : false,
+          // 대상이 아닌 초기 계약(4대보험·월급제·위탁)이면 보내지 않는다 — 서버도 지운다
+          insuredHourlyWage: iwApplies && f.insuredHourlyWage !== "" ? Number(f.insuredHourlyWage) : null,
+          skipInsuredWage: iwMissing ? !!f.skipInsuredWage : false,
           schedule: JSON.stringify(schedule),
           createContract: true,
         };
@@ -311,7 +344,29 @@ export default function EmployeeForm({
         <h2 className="font-bold text-slate-800 mb-4">소속 및 근로형태</h2>
         <div className="grid md:grid-cols-3 gap-4">
           <Field label="부서 *">
-            <select className="input" value={f.department} onChange={(e) => set("department", e.target.value)}>
+            <select
+              className="input"
+              value={f.department}
+              onChange={(e) => {
+                const dept = e.target.value;
+                // 조교팀의 새 계약은 3.3%(사업소득)가 기본값이다(2026-11) — 등록 화면에서 부서를 고르는 순간 맞춘다.
+                // 4대보험으로 계약하려면 아래 「세무/보험 구분」을 바꾸면 된다. 기본값으로 들어간 3.3% 는 조교팀을
+                // 벗어나면 되돌린다(부서를 잘못 골랐다 고친 것뿐인데 3.3% 가 남지 않게). 수정 화면과 완전비율제
+                // (세무구분을 계약 형태가 정한다)는 건드리지 않는다.
+                setF((p: any) => {
+                  if (editing || p.payScheme === "RATIO") return { ...p, department: dept };
+                  const next = incomeTypeOnDepartmentChange({ to: dept, incomeType: p.incomeType, auto: !!p.incomeAuto });
+                  if (next.incomeType === p.incomeType) return { ...p, department: dept, incomeAuto: next.auto };
+                  return {
+                    ...p,
+                    department: dept,
+                    incomeType: next.incomeType,
+                    incomeAuto: next.auto,
+                    mealAllow: mealAllowOnIncomeSwitch({ to: next.incomeType, payScheme: p.payScheme, current: p.mealAllow }),
+                  };
+                });
+              }}
+            >
               {/* 부서에 따라 입사 서류가 달라진다 — 비워 두면 신규입사 패키지를 발급할 수 없다 */}
               <option value="">— 선택 —</option>
               {depts.map((d) => <option key={d}>{d}</option>)}
@@ -347,12 +402,23 @@ export default function EmployeeForm({
               disabled={ratioWorker}
               onChange={(e) => {
                 const v = e.target.value;
-                // 4대보험 직원은 식대 20만원 포함이 기본 (전환 시 자동 설정)
-                setF((p: any) => ({ ...p, incomeType: v, mealAllow: v === "EMPLOYEE" ? 200000 : 0 }));
+                // 4대보험 직원은 식대 20만원 포함이 기본 (전환 시 자동 설정) — 식대 칸이 보이는 월급제·인센티브만.
+                // 시급제에는 칸이 없어 채우면 보이지 않는 값이 시급 위에 얹힌다
+                setF((p: any) => ({
+                  ...p,
+                  incomeType: v,
+                  incomeAuto: false, // 손으로 고른 값 — 부서를 바꿔도 되돌리지 않는다
+                  mealAllow: mealAllowOnIncomeSwitch({ to: v, payScheme: p.payScheme, current: p.mealAllow }),
+                }));
               }}
             >
               {Object.entries(INCOME_TYPE_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
             </select>
+            {defaultsToFreelance(f.department) && (
+              <p className="text-[11px] text-slate-400 mt-1 break-keep">
+                조교팀은 <b>3.3%(사업소득)</b>가 기본값입니다. 4대보험으로 계약하면 시급은 4대보험 기준 시급으로 적습니다.
+              </p>
+            )}
           </Field>
           )}
           {!editing && (
@@ -511,6 +577,18 @@ export default function EmployeeForm({
               car={f.carAllow}
               onMeal={(v) => set("mealAllow", v)}
               onCar={(v) => set("carAllow", v)}
+            />
+          </div>
+        )}
+        {iwApplies && (
+          <div className="mt-4">
+            <InsuredWageField
+              value={f.insuredHourlyWage}
+              onChange={(v) => set("insuredHourlyWage", v)}
+              baseWage={f.baseWage}
+              required={iwRequired}
+              skip={f.skipInsuredWage}
+              onSkip={(v) => set("skipInsuredWage", v)}
             />
           </div>
         )}

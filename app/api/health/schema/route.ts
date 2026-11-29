@@ -15,6 +15,10 @@ const CHECKS: Array<{ label: string; run: () => Promise<unknown> }> = [
     run: () => prisma.contract.findFirst({ select: { incomeType: true } }),
   },
   {
+    label: "Contract.insuredHourlyWage (4대보험 기준 시급)",
+    run: () => prisma.contract.findFirst({ select: { insuredHourlyWage: true } }),
+  },
+  {
     label: "LeaveRequest.workPlan (업무조치사항)",
     run: () => prisma.leaveRequest.findFirst({ select: { workPlan: true } }),
   },
