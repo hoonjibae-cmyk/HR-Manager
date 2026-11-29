@@ -19,6 +19,13 @@ interface Req {
   status: string;
   /** 잔여 초과 동의 신청이면 승인 뒤 잔여(음수) — 모르고 승인하지 않게 표시한다 */
   overdraftAfter?: number | null;
+  /** 그 초과가 다음 연차기간 기준이면 그 기간 첫날(YYYY-MM-DD) — 「승인 시 N일」이 어느 기간의 잔여인지 */
+  overdraftNextStart?: string | null;
+  /**
+   * **다음 연차기간의 연차를 쓰는 신청**이면 그 기간 첫날·발생 일수·승인 시 그 기간 잔여.
+   * 초과 사용이 아니라 동의 없이 접수된 건이다 — 현재 잔여만 보고 초과로 읽지 않게 표시한다.
+   */
+  next?: { start: string; grant: number; after: number } | null;
   employee: { name: string; department: string | null };
 }
 
@@ -94,8 +101,25 @@ export default function LeaveApprovals({ requests }: { requests: Req[] }) {
                   className="block text-[11px] font-normal text-red-600 hover:underline"
                   title="잔여 연차를 넘는 신청입니다. 신청자가 퇴직 시 초과분을 퇴직월 급여에서 공제하는 데 동의했습니다. 눌러서 동의 기록 보기"
                 >
-                  잔여 초과 · 승인 시 {r.overdraftAfter}일 ↗
+                  {r.overdraftNextStart ? `다음 연차기간(${r.overdraftNextStart}~) ` : ""}잔여 초과 · 승인 시{" "}
+                  {r.overdraftAfter}일 ↗
                 </a>
+              )}
+              {r.next && (
+                <span
+                  className={`block text-[11px] font-normal whitespace-nowrap ${
+                    r.next.after < 0 ? "text-red-600" : "text-sky-700"
+                  }`}
+                  title={
+                    `휴가 시작일이 다음 연차기간에 들어, ${r.next.start} 에 새로 발생하는 연차 ${r.next.grant}일에서 차감됩니다. ` +
+                    (r.next.after < 0
+                      ? "접수 뒤 그 기간의 사용이 늘어 발생분을 넘게 됐습니다 — 승인 전에 확인하세요."
+                      : "현재 잔여와 무관하고 초과 사용이 아닙니다.")
+                  }
+                >
+                  다음 연차기간({r.next.start}~) 연차 · 승인 시 그 기간 잔여 {r.next.after}일
+                  {r.next.after < 0 && " — 발생분 초과, 확인 필요"}
+                </span>
               )}
             </td>
             <td className="td whitespace-nowrap">{LEAVE_TYPE_LABEL[r.leaveType] ?? r.leaveType}</td>

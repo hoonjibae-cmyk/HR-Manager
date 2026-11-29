@@ -5,7 +5,7 @@
 // 변경·취소를 날짜 단위로 기존 절차(철회·취소 요청 → 운영진 승인 → 원장 복원)에 태운다.
 import { prisma } from "./db";
 import { isContractorContract, LEAVE_STATUS_LABEL, LEAVE_TYPE_LABEL, parseSchedule } from "./constants";
-import { leaveBalanceOf, pendingAnnualDays, ineligibleReason } from "./leave-slack";
+import { leaveBalanceOf, pendingAnnualDays, ineligibleReason, nextPeriodStart } from "./leave-slack";
 import { priorOverdraftPart } from "./leave";
 import { withEmployeeLeaveLock } from "./leave-lock";
 import { preApproverFor } from "./leave-approval";
@@ -547,7 +547,9 @@ export async function employeeView(assignmentId: number, slackUserId: string, cl
   const holidays = await holidaysMap();
   const { byEmp, dayOffs } = await existingFor(client, [emp.id], content.dates, holidays, a.id);
   const { summary, eligibility } = await leaveBalanceOf(emp);
-  const pending = await pendingAnnualDays(emp.id, client);
+  // 이번 연차기간 잔여에 비추므로 **이번 기간 날짜의 대기만** 센다 — 다음 기간 날짜로 미리 낸 신청은
+  // 그때 새로 발생하는 연차에서 빠져 이 잔여를 깎지 않는다(공고의 연차 선택도 이번 기간 날짜뿐이다)
+  const pending = await pendingAnnualDays(emp.id, client, { before: nextPeriodStart(summary) });
   const cond = emp.department ? content.conditions[emp.department] ?? null : null;
   const infos = content.dates.map((date) =>
     dateInfo(date, {
@@ -1031,7 +1033,7 @@ export async function postGroupApprovalCard(submissionId: number, preApprovedBy:
   const reqs = await prisma.leaveRequest.findMany({ where: { vacationSubmissionId: submissionId, status: "PENDING" }, orderBy: { startDate: "asc" } });
   if (!reqs.length) return false;
   const { summary } = await leaveBalanceOf(sub.employee as any);
-  const pending = await pendingAnnualDays(sub.employeeId!);
+  const pending = await pendingAnnualDays(sub.employeeId!, prisma, { before: nextPeriodStart(summary) });
   const res: any = await postMessage(
     channel,
     `연차 신청: ${sub.employee?.name} ${reqs.length}일 (방학 근무·연차)`,

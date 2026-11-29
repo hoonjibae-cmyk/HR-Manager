@@ -20,6 +20,7 @@ import { listDayOffs } from "@/lib/dayoff-service";
 import { gcalConfigured } from "@/lib/gcal";
 import DayOffSync from "@/components/DayOffSync";
 import { kstTodayYmd } from "@/lib/format";
+import { affectsAnnualBalance, checkAgainstPool, leavePoolFor, parseConsentRecord } from "@/lib/leave-overdraft";
 
 export const dynamic = "force-dynamic";
 
@@ -123,6 +124,36 @@ export default async function LeavePage({
     rangeComp: p.comp,
   }));
 
+  // 승인 대기 가운데 **다음 연차기간의 연차를 쓰는 신청**을 가려 표시한다 — 현재 잔여만 보면 '잔여도 없는데
+  // 초과 표시도 없는 신청' 으로 보인다. 판정은 신청 때와 같은 순수 함수다(lib/leave-overdraft.ts).
+  const rowByEmp = new Map(rows.map((r) => [r.e.id, r]));
+  const nextOf = (r: (typeof pending)[number]) => {
+    if (!affectsAnnualBalance(r.leaveType) || r.overdraftConsentAt) return null;
+    const row = rowByEmp.get(r.employeeId);
+    if (!row) return null;
+    const c = checkAgainstPool({
+      leaveType: r.leaveType,
+      days: r.days,
+      pool: leavePoolFor({
+        start: r.startDate,
+        hireDate: row.e.hireDate,
+        now: row.asOf,
+        eligible: row.s.eligible,
+        remaining: row.s.remaining,
+        scheduled: row.s.period.scheduled,
+        futureUses: (txnByEmp[r.employeeId] ?? [])
+          .filter((t) => (t.type === "USE" || t.type === "PAYOUT") && (t.category ?? "STATUTORY") !== "COMP")
+          .map((t) => ({ date: t.date, days: t.days })),
+        // **이 신청보다 먼저 접수된 대기만** 뺀다 — 접수 때의 판정과 같은 순서다. 뒤에 들어온 신청까지 빼면
+        // 범위 안이던 신청이 남의 신청 때문에 초과로 뒤집혀 보인다(넘긴 쪽은 뒤에 낸 신청이고 그쪽이 동의를 받는다)
+        pendings: pending
+          .filter((o) => o.employeeId === r.employeeId && o.id < r.id && affectsAnnualBalance(o.leaveType))
+          .map((o) => ({ start: o.startDate, days: o.days })),
+      }),
+    });
+    return c.next ? { start: c.next.start, grant: c.next.grant, after: c.after } : null;
+  };
+
   const serializedReqs = pending.map((r) => ({
     id: r.id,
     startDate: r.startDate.toISOString(),
@@ -134,6 +165,11 @@ export default async function LeavePage({
     source: r.source,
     status: r.status,
     overdraftAfter: r.overdraftConsentAt ? r.overdraftAfter : null,
+    // 동의받은 초과 신청이 다음 연차기간 기준이었으면 그 기간 첫날 — 어느 기간의 잔여인지 적는다
+    overdraftNextStart: r.overdraftConsentAt
+      ? parseConsentRecord(r.overdraftConsent)?.figures.next?.start ?? null
+      : null,
+    next: nextOf(r),
     employee: { name: r.employee.name, department: r.employee.department },
   }));
 

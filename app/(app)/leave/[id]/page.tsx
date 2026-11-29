@@ -8,6 +8,7 @@ import {
   CONSENT_CHANNEL_LABEL,
   LEGACY_CONSENT_NOTE,
   kstStamp,
+  legacyNextPeriodNote,
   legacySourceLabel,
   parseConsentRecord,
   type OverdraftConsentRecord,
@@ -153,6 +154,14 @@ export default async function EmployeeLeavePage({
             {p.used}
             <span className="text-sm font-normal text-slate-400 ml-1">일</span>
           </div>
+          {/* 다음 연차기간 날짜로 미리 승인된 휴가 — 이번 기간의 사용·잔여에는 들지 않아, 따로 적지 않으면
+              승인된 휴가가 이 화면 어디에도 안 보인다 */}
+          {summary.deferredUsed > 0 && (
+            <div className="text-[11px] text-sky-700 mt-1 break-keep">
+              다음 연차기간({ymd(new Date(p.end.getTime() + 86400000))}~) 날짜로 승인된 {summary.deferredUsed}일은
+              그날 새로 발생하는 연차에서 차감됩니다
+            </div>
+          )}
         </div>
         <div className="card p-4">
           <div className="text-xs text-slate-400">잔여</div>
@@ -304,9 +313,28 @@ export default async function EmployeeLeavePage({
                 </div>
                 <div className="text-xs text-slate-500 mt-1 tnum">
                   {rec
-                    ? `신청 시점 잔여 ${rec.figures.remaining}일 − 승인 대기 ${rec.figures.pending}일 − 이번 신청 ${rec.figures.days}일 → 승인 시 ${rec.figures.after}일`
+                    ? `${
+                        rec.figures.next
+                          ? `다음 연차기간(${rec.figures.next.start} ~ ${rec.figures.next.end}) 사용 가능`
+                          : "신청 시점 잔여"
+                      } ${rec.figures.remaining}일 − 승인 대기 ${rec.figures.pending}일 − 이번 신청 ${rec.figures.days}일 → 승인 시 ${rec.figures.after}일`
                     : `승인 시 잔여 ${r.overdraftAfter ?? "-"}일`}
                 </div>
+                {/* 그 전 기준(신청일의 잔여로 판정)으로 받은 기록 가운데, 실은 다음 연차기간의 휴가였던 것.
+                    기록은 그때 보인 그대로 두고(고치지 않는다) 읽는 사람이 초과 사용으로 오해하지 않게 적는다 */}
+                {(() => {
+                  const note = legacyNextPeriodNote({
+                    hireDate: emp.hireDate,
+                    consentAt: r.overdraftConsentAt,
+                    start: r.startDate,
+                    days: r.days,
+                    eligible: summary.eligible,
+                    hasNextFigures: !!rec?.figures.next,
+                  });
+                  return note ? (
+                    <div className="text-xs text-sky-700 mt-1 break-keep">ℹ️ {note}</div>
+                  ) : null;
+                })()}
                 <details className="mt-1">
                   <summary className="text-xs text-slate-400 cursor-pointer select-none">
                     신청자에게 보인 안내문·동의 문구 원문

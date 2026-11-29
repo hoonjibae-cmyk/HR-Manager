@@ -405,6 +405,11 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
                   지난 기간 초과사용 차감: {summary.period.priorOverdraft}일
                 </div>
               )}
+              {summary.deferredUsed > 0 && (
+                <div className="text-sky-700">
+                  다음 연차기간 날짜로 승인: {summary.deferredUsed}일 (그때 발생하는 연차에서 차감)
+                </div>
+              )}
               {summary.overdrawn > 0 && (
                 <div className="text-amber-700">
                   초과사용 {summary.overdrawn}일 —{" "}

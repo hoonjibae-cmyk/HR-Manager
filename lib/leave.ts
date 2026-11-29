@@ -95,6 +95,12 @@ export interface LeaveSummary {
    * 연차에서 먼저 빠진다. 어느 lot 에도 얹지 않는다(lot 의 remaining 은 0 밑으로 내려가지 않는다).
    */
   overdrawn: number;
+  /**
+   * **이번 기간 뒤 날짜의 사용**(다음 연차기간 날짜로 미리 승인해 둔 휴가) — 아직 어느 발생분에도 배분하지
+   * 않은 일수다. 그 기간이 시작되면 새 발생분에서 빠진다. 이번 기간의 사용·잔여에는 들어 있지 않으므로
+   * 화면이 따로 적지 않으면 승인된 휴가가 어디에도 안 보인다.
+   */
+  deferredUsed: number;
   /** 이번 연차기간 기준 현황 — 화면·슬랙은 이쪽을 우선 표시한다 */
   period: LeavePeriod;
   lots: Lot[];
@@ -280,6 +286,8 @@ export function summarizeLeave(
   let overdraftInPeriod = 0;
   // 지난 기간의 초과사용이 이번 기간 몫을 깎은 일수 (이번 기간 발생분이 갚은 몫 + 아직 못 갚은 몫)
   let priorOverdraft = 0;
+  // 이번 기간 뒤 날짜의 사용 — 지금은 세지 않고 일수만 모아 둔다
+  let deferredUsed = 0;
 
   for (const use of uses) {
     // **asOf 가 속한 기간 뒤의 사용은 아직 생기지 않은 발생분의 몫이다.** 다음 기간 날짜로 미리
@@ -287,7 +295,10 @@ export function summarizeLeave(
     // 이번 기간 잔여가 그만큼 줄어 보이고, 기간 만료 정산(연차수당 상세)이 그 잔여를 읽으므로
     // 미사용 일수가 조용히 사라졌다. 그 기간이 시작되면(asOf 가 넘어가면) 새 lot 에서 정상 차감된다.
     // 지난 기간 날짜의 사용이 지난 lot 에서 빠지는 것(lib/leave.test.ts)과 대칭이다.
-    if (!isBefore(use.date, period.endExclusive)) continue;
+    if (!isBefore(use.date, period.endExclusive)) {
+      deferredUsed += use.days;
+      continue;
+    }
     const inP = inPeriod(use.date);
     let need = use.days;
 
@@ -422,6 +433,7 @@ export function summarizeLeave(
     expired,
     remaining,
     overdrawn: overdraft,
+    deferredUsed,
     period: {
       start: period.start,
       end: addDays(period.endExclusive, -1),

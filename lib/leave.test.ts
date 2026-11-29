@@ -408,6 +408,13 @@ describe("다음 연차기간 날짜로 미리 승인해 둔 휴가 — 이번 �
     expect(s.used).toBe(11);
   });
 
+  it("건너뛴 일수는 따로 알려 준다 — 화면이 '다음 기간 날짜로 승인된 휴가' 를 적을 수 있게", () => {
+    const before = summarizeLeave(hire, new Date("2026-11-01T23:59:59Z"), txns);
+    expect(before.deferredUsed).toBe(3);
+    // 그 기간이 시작되면 보통의 사용이 된다
+    expect(summarizeLeave(hire, d("2026-11-06"), txns).deferredUsed).toBe(0);
+  });
+
   it("그 기간이 시작되면 새 lot 에서 차감되고 지난 기간 5일은 소멸로 남는다", () => {
     const s = summarizeLeave(hire, d("2026-11-06"), txns);
     expect(s.period.granted).toBe(17);

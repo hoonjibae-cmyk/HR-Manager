@@ -79,6 +79,7 @@ import {
   leaveBalanceText,
   leaveBlockNotice,
   modalPeriod,
+  requestPoolLines,
   RATIO_LEAVE_NOTICE,
 } from "@/lib/leave-slack";
 import { canPreDecide } from "@/lib/leave-approval";
@@ -88,7 +89,13 @@ import { LEAVE_TYPE_LABEL } from "@/lib/constants";
 import { DEFAULT_DAILY_CHANNEL } from "@/lib/daily-brief";
 import { logActivity } from "@/lib/activity";
 import { ymd } from "@/lib/format";
-import { OVERDRAFT_CONSENT_LABEL, OVERDRAFT_CONSENT_REQUIRED, kstStamp } from "@/lib/leave-overdraft";
+import {
+  OVERDRAFT_CONSENT_LABEL,
+  OVERDRAFT_CONSENT_REQUIRED,
+  kstStamp,
+  nextPeriodNoticeText,
+  nextPeriodShortNote,
+} from "@/lib/leave-overdraft";
 import { handleVacationAction, handleVacationSubmission } from "@/lib/vacation-slack-handlers";
 
 export const dynamic = "force-dynamic";
@@ -362,6 +369,9 @@ export async function POST(req: Request) {
             `✅ 휴가신청서가 접수되었습니다.\n` +
             `• 기간: ${ymd(start)}${res.days! > 1 ? ` ~ ${ymd(end)}` : ""} (${res.days}일)\n` +
             `• 현재 ${res.poolLabel} 잔여: ${res.remaining}일\n` +
+            // 다음 연차기간의 연차를 미리 신청한 건 — 초과 사용이 아니라 동의를 받지 않았다. 알리기만 한다
+            // (현재 잔여만 적으면 '잔여도 없는데 왜 접수됐지' 가 된다)
+            (res.nextPeriod ? `${nextPeriodNoticeText(res.nextPeriod) ?? ""}\n` : "") +
             (res.overdrawn && res.overdraft
               ? `• ⚠️ 잔여 초과 신청 — 승인되면 잔여 ${res.overdraft.after}일\n` +
                 // 동의 사본 — 무엇에 언제 동의했는지 본인도 갖고 있게 한다(회사 쪽 기록은 신청서에 원문으로 남는다)
@@ -967,6 +977,8 @@ export async function POST(req: Request) {
         });
         const { summary, comp } = await leaveBalanceOf(reqRow.employee as any);
         const remaining = reqRow.leaveType === "COMP" ? comp.remaining : summary.remaining;
+        // 다음 연차기간의 연차를 쓰는 신청이면 그 사실을 카드에 적는다(현재 잔여만 보면 초과로 읽힌다)
+        const pool = await requestPoolLines(reqRow, reqRow.employee as any).catch(() => null);
         // 승인 채널 카드 게시 — slackChannel/slackTs 가 이 카드로 갈아 끼워진다
         await postLeaveApprovalCard({
           requestId,
@@ -981,6 +993,8 @@ export async function POST(req: Request) {
           workPlan: reqRow.workPlan,
           preApprovedBy: deciderName,
           overdraftAfter: reqRow.overdraftConsentAt ? reqRow.overdraftAfter : null,
+          overdraftNext: pool?.overdraftNext ?? null,
+          nextLine: pool?.nextLine ?? null,
         });
         // 결재자 DM 의 버튼을 결과 표시로 갈아 끼운다 (남겨 두면 두 번 눌린다)
         if (channel && msgTs) {
@@ -1136,6 +1150,10 @@ export async function POST(req: Request) {
     }
 
     if (action.action_id === "approve_leave") {
+      // 다음 연차기간의 연차를 쓰는 신청인지는 **승인 전에** 본다 — 승인하면 원장에 적혀 '그 기간 날짜로
+      // 이미 승인된 사용' 이 되므로 그 뒤에 재면 자기 일수를 두 번 뺀다. 못 구해도 승인은 그대로 한다.
+      const pool = await requestPoolLines(reqRow, reqRow.employee as any).catch(() => null);
+      const nextNote = pool?.check ? nextPeriodShortNote(pool.check) : null;
       const { summary, comp } = await approveLeaveRequest(requestId, userId);
       const isComp = reqRow.leaveType === "COMP";
       const deducted = deductsLeave(reqRow.leaveType);
@@ -1168,7 +1186,7 @@ export async function POST(req: Request) {
           channel,
           msgTs,
           `승인됨: ${reqRow.employee.name}`,
-          decidedBlocks({ name: reqRow.employee.name, range, days: reqRow.days, approved: true, by: userId, remaining })
+          decidedBlocks({ name: reqRow.employee.name, range, days: reqRow.days, approved: true, by: userId, remaining, note: nextNote })
         );
       }
       // 신청자에게 DM
@@ -1177,7 +1195,12 @@ export async function POST(req: Request) {
           channel: reqRow.employee.slackUserId,
           text:
             `✅ ${typeLabel} 신청(${range}, ${reqRow.days}일)이 승인되었습니다.` +
-            (deducted ? ` ${poolLabel} 잔여 ${remaining}일.` : " (연차에서 차감되지 않는 휴가입니다.)") +
+            (deducted
+              ? nextNote
+                ? // 이번 기간 잔여는 그대로다 — 그 까닭을 함께 적는다
+                  ` ${nextNote} (현재 ${poolLabel} 잔여 ${remaining}일은 그대로입니다).`
+                : ` ${poolLabel} 잔여 ${remaining}일.`
+              : " (연차에서 차감되지 않는 휴가입니다.)") +
             (eventId ? "\n구글 캘린더에 일정이 등록되었습니다." : ""),
         });
       }
@@ -1198,6 +1221,7 @@ export async function POST(req: Request) {
             calendarSynced: !!eventId,
             deducted,
             remaining: deducted ? remaining : undefined,
+            note: nextNote,
           })
         );
       }

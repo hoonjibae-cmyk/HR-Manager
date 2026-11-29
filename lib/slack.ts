@@ -280,9 +280,18 @@ export function parseLeaveText(text: string): {
 }
 
 /** 잔여 초과 신청 표시 — 승인자가 모르고 누르지 않게 버튼 바로 위에 둔다 */
-function overdraftBlocks(after: number | null | undefined) {
+function overdraftBlocks(after: number | null | undefined, next?: { start: string } | null) {
   if (after == null) return [];
-  return [{ type: "context", elements: [{ type: "mrkdwn", text: overdraftApprovalLine(after) }] }];
+  return [{ type: "context", elements: [{ type: "mrkdwn", text: overdraftApprovalLine(after, next) }] }];
+}
+
+/**
+ * 다음 연차기간의 연차를 쓰는 신청 표시 — 카드의 「현재 잔여연차」는 이번 기간 값이라, 이 줄이 없으면
+ * 잔여 0일에 5일짜리 신청이 초과 표시도 없이 올라온 것처럼 보인다.
+ */
+function nextPeriodBlocks(line: string | null | undefined) {
+  if (!line) return [];
+  return [{ type: "context", elements: [{ type: "mrkdwn", text: line }] }];
 }
 
 export function approvalBlocks(args: {
@@ -299,6 +308,10 @@ export function approvalBlocks(args: {
   workPlan?: string | null;
   /** 잔여 초과(마이너스) 신청이면 승인 뒤 잔여 — 신청자가 급여 공제에 동의한 건이다 */
   overdraftAfter?: number | null;
+  /** 그 초과가 다음 연차기간 기준이면 그 기간 */
+  overdraftNext?: { start: string } | null;
+  /** 다음 연차기간의 연차를 쓰는 신청이면 그 사실 한 줄 */
+  nextLine?: string | null;
 }) {
   const range =
     args.days > 1 ? `${ymd(args.start)} ~ ${ymd(args.end)}` : ymd(args.start);
@@ -332,7 +345,8 @@ export function approvalBlocks(args: {
           },
         ]
       : []),
-    ...overdraftBlocks(args.overdraftAfter),
+    ...nextPeriodBlocks(args.nextLine),
+    ...overdraftBlocks(args.overdraftAfter, args.overdraftNext),
     {
       type: "actions",
       block_id: `leave_${args.requestId}`,
@@ -372,6 +386,8 @@ export function preApprovalBlocks(args: {
   remaining: number;
   workPlan?: string | null;
   overdraftAfter?: number | null;
+  overdraftNext?: { start: string } | null;
+  nextLine?: string | null;
 }) {
   const range = args.days > 1 ? `${ymd(args.start)} ~ ${ymd(args.end)}` : ymd(args.start);
   return [
@@ -403,7 +419,8 @@ export function preApprovalBlocks(args: {
           },
         ]
       : []),
-    ...overdraftBlocks(args.overdraftAfter),
+    ...nextPeriodBlocks(args.nextLine),
+    ...overdraftBlocks(args.overdraftAfter, args.overdraftNext),
     {
       type: "actions",
       block_id: `leave_pre_${args.requestId}`,
@@ -434,6 +451,8 @@ export function decidedBlocks(args: {
   approved: boolean;
   by: string;
   remaining?: number;
+  /** 다음 연차기간의 연차에서 빠지는 휴가면 그 사실 — 「반영 후 잔여」가 그대로인 까닭 */
+  note?: string | null;
 }) {
   return [
     {
@@ -449,7 +468,7 @@ export function decidedBlocks(args: {
         {
           type: "mrkdwn",
           text: args.approved
-            ? `처리자 <@${args.by}> · 반영 후 잔여연차 ${args.remaining}일`
+            ? `처리자 <@${args.by}> · 반영 후 잔여연차 ${args.remaining}일${args.note ? ` · ${args.note}` : ""}`
             : `처리자 <@${args.by}>`,
         },
       ],
@@ -678,7 +697,12 @@ export interface LeaveModalContext {
    * 잔여 초과 안내 + 동의 체크란. `upfront` 는 양식을 열 때부터(잔여가 이미 0 이하),
    * 아니면 제출 때 초과가 드러나 양식을 다시 그린 경우다(입력값은 `prefill` 로 되살린다).
    */
-  overdraft?: { check: Pick<OverdraftCheck, "remaining" | "pending" | "days" | "after">; upfront?: boolean };
+  overdraft?: {
+    check: Pick<OverdraftCheck, "remaining" | "pending" | "days" | "after" | "next">;
+    upfront?: boolean;
+    /** 양식을 열 때: 이 날짜부터의 휴가는 새로 발생하는 연차에서 빠져 동의가 필요 없다 (YYYY-MM-DD) */
+    nextPeriodFrom?: string | null;
+  };
   /** 다시 그릴 때 사용자가 이미 적은 값 */
   prefill?: Partial<LeaveModalValues>;
 }
@@ -719,7 +743,13 @@ function overdraftConsentBlocks(ctx: LeaveModalContext): any[] {
     {
       type: "section",
       block_id: "overdraft_notice",
-      text: { type: "mrkdwn", text: overdraftNoticeText(ctx.overdraft.check, { upfront: ctx.overdraft.upfront }) },
+      text: {
+        type: "mrkdwn",
+        text: overdraftNoticeText(ctx.overdraft.check, {
+          upfront: ctx.overdraft.upfront,
+          nextPeriodFrom: ctx.overdraft.nextPeriodFrom,
+        }),
+      },
     },
     {
       type: "input",
@@ -1510,6 +1540,8 @@ export function recordBlocks(args: {
   deducted?: boolean;
   remaining?: number;
   workPlan?: string | null;
+  /** 다음 연차기간의 연차에서 빠지는 휴가면 그 사실 한 마디 */
+  note?: string | null;
 }) {
   const head = args.canceled
     ? `🚫 *휴가 취소 확정* — ${args.name}`
@@ -1519,6 +1551,7 @@ export function recordBlocks(args: {
     notes.push(args.canceled ? "구글 캘린더에서 삭제됨" : "구글 캘린더에 등록됨");
   if (!args.canceled && args.deducted === false) notes.push("연차 미차감");
   if (!args.canceled && args.remaining != null) notes.push(`잔여 연차 ${args.remaining}일`);
+  if (!args.canceled && args.note) notes.push(args.note);
   return [
     { type: "section", text: { type: "mrkdwn", text: head } },
     {

@@ -1,5 +1,5 @@
 import { waitUntil } from "@vercel/functions";
-import { overdraftNoticeText, OVERDRAFT_CONSENT_LABEL } from "@/lib/leave-overdraft";
+import { nextPeriodNoticeText, overdraftNoticeText, OVERDRAFT_CONSENT_LABEL } from "@/lib/leave-overdraft";
 import { NextResponse } from "next/server";
 import { logActivity } from "@/lib/activity";
 import {
@@ -640,6 +640,10 @@ export async function POST(req: Request) {
       message: result.duplicate
         ? "같은 기간의 신청이 이미 접수되어 있습니다."
         : `${LEAVE_TYPE_LABEL[leaveType] || "휴가"} ${result.days}일 신청이 접수되었습니다.`,
+      // 다음 연차기간의 연차를 미리 신청한 건 — 초과 사용이 아니라 동의 없이 접수했다. 포털이 그대로 띄운다
+      ...(result.nextPeriod
+        ? { notice: (nextPeriodNoticeText(result.nextPeriod) ?? "").replaceAll("*", ""), nextPeriod: result.nextPeriod }
+        : {}),
     });
   }
 

@@ -103,6 +103,32 @@ describe("지난 기간 초과사용 — 발생·사용만으로는 잔여가 �
   });
 });
 
+describe("다음 연차기간 날짜로 미리 승인된 휴가 — 이번 기간 사용·잔여에 없으니 따로 적는다", () => {
+  // 가상 직원: 2026-12-15 에 새 연차가 생긴다. 11월에 12/15~ 5일을 미리 승인받았다.
+  const hire = d("2024-12-15");
+  const asOf = d("2026-11-28");
+  const txns: LeaveTxn[] = [
+    { date: d("2026-03-02"), days: -15, type: "USE" }, // 이번 기간 15일을 다 썼다
+    { date: d("2026-12-15"), days: -5, type: "USE" }, // 다음 기간 날짜 — 승인된 휴가
+  ];
+
+  it("잔여는 0 그대로이고, 5일이 어디서 빠지는지 한 줄로 알린다", () => {
+    const s = summarizeLeave(hire, asOf, txns);
+    const t = leaveBalanceText("가상직원", s, summarizeComp(txns, asOf), undefined, txns);
+    expect(t).toContain("발생 15 · 사용 15 · *잔여 0일*");
+    expect(t).toContain("다음 연차기간(2026.12.15~) 날짜로 승인된 연차 5일은 그날 새로 발생하는 연차에서 차감됩니다.");
+    // 초과 사용이 아니다
+    expect(t).not.toContain("더 사용한 상태");
+  });
+
+  it("그 기간이 시작되면 보통의 사용으로 보인다", () => {
+    const at = d("2026-12-16");
+    const t = leaveBalanceText("가상직원", summarizeLeave(hire, at, txns), summarizeComp(txns, at), undefined, txns);
+    expect(t).toContain("발생 15 · 사용 5 · *잔여 10일*");
+    expect(t).not.toContain("다음 연차기간(");
+  });
+});
+
 describe("사용 내역 — 잔여 숫자만으로는 확인이 안 돼 함께 보여준다", () => {
   const hire = d("2021-01-01");
   const asOf = d("2026-07-26");

@@ -5,6 +5,15 @@
 // 유급휴가가 된다. 그래서 초과분을 **퇴직월 급여에서 공제한다는 동의**를 신청 시점에 받는다.
 // 임금 공제는 §43(전액불) 때문에 근로자의 **명시적 동의**가 근거여야 하므로, 신청마다 체크를
 // 받고 그 시각을 신청서에 새긴다(임금공제 동의서의 연차 초과사용 정산 조항과 같은 내용이다).
+//
+// ⚠ **무엇을 '초과' 로 볼지는 휴가 날짜가 정한다 — 신청한 날이 아니다.** 휴가 시작일이 다음
+// 연차기간(다음 입사기념일 이후)이면 그날에는 새 연차가 이미 발생해 있으므로 미리 당겨 쓰는 것이
+// 아니다. 그 전에 퇴사하면 새 연차가 생기지 않지만 그 휴가도 쓸 일이 없다. 그래서 그런 신청은
+// **그 기간에 새로 발생할 연차**로 판정하고(`leavePoolFor`), 그 안이면 동의를 받지 않고 알리기만 한다
+// (`nextPeriodNoticeText`). 예전엔 날짜와 무관하게 이번 기간 잔여로만 판정해, 기념일 직전에 다음
+// 기간 휴가를 낸 사람에게 「초과사용 급여공제 동의」를 받았다(2026-11 — 잔여 0 − 5일 → −5).
+
+import { annualLeaveDays, currentLeavePeriod } from "./leave";
 
 /** 연차 잔여에서 차감되는 종류 — 대휴(COMP)는 별도 잔여, 병가·경조사는 차감하지 않는다 */
 export const OVERDRAFT_TYPES = ["ANNUAL", "HALF", "HALF_AM", "HALF_PM"] as const;
@@ -24,9 +33,113 @@ export interface OverdraftCheck {
   days: number;
   /** 모두 승인되면 남는 잔여 (음수면 초과 사용) */
   after: number;
+  /**
+   * **다음 연차기간의 연차로 판정한 신청**이면 그 기간과 근거. 없으면 이번 기간(지금 잔여) 기준이다.
+   * 이때 remaining·pending·after 는 모두 그 기간의 수치다.
+   */
+  next?: NextPeriodInfo;
+}
+
+/** 다음(또는 그 뒤) 연차기간 — 휴가 시작일이 속한 기간과 그 기간에서 쓸 수 있는 연차의 근거 */
+export interface NextPeriodInfo {
+  /** 그 기간의 첫날(입사기념일 — 새 연차가 발생하는 날) · 마지막 날, YYYY-MM-DD */
+  start: string;
+  end: string;
+  /** 그날 새로 발생하는 연차 일수 */
+  grant: number;
+  /** 이번 기간이 마이너스로 끝나 넘어갈 것으로 보이는 초과사용 — 새 발생분에서 먼저 빠진다 */
+  debt: number;
+  /** 그 기간 날짜로 이미 승인된 사용 */
+  used: number;
+}
+
+/** 이 신청이 어느 연차를 쓰는가 — 판정에 넣을 잔여와 승인 대기 */
+export interface LeavePool {
+  /** CURRENT = 이번 연차기간(지금 잔여) · NEXT = 휴가 시작일이 속한 뒤 기간(그때 새로 발생하는 연차) */
+  scope: "CURRENT" | "NEXT";
+  /** 이 풀에서 쓸 수 있는 일수 (승인된 것만 반영) */
+  remaining: number;
+  /** 이 풀을 겨냥한 승인 대기 일수 */
+  pending: number;
+  next?: NextPeriodInfo;
 }
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
+const DAY_MS = 86400000;
+const ymdUtc = (d: Date) => d.toISOString().slice(0, 10);
+
+/**
+ * **휴가 시작일로 어느 연차기간의 몫인지 가린다.**
+ *
+ * - 시작일이 이번 기간 안이면 지금 잔여로 본다(예전과 같다). 다만 승인 대기는 **이번 기간 날짜의 것만**
+ *   센다 — 다음 기간을 겨냥한 대기 5일이 이번 기간의 하루짜리 신청을 '초과' 로 만들면 안 된다.
+ * - 시작일이 다음 입사기념일 이후면 **그 기간에 새로 발생하는 연차**(`annualLeaveDays`)로 본다:
+ *   `발생 예정 − 넘어갈 초과사용 − 그 기간 날짜로 이미 승인된 사용`.
+ *   · **넘어갈 초과사용** = 이번 기간이 마이너스로 끝날 때 그 크기. 지금 잔여에 기념일 전까지 더 생길 월
+ *     개근분(1년 미만의 `scheduled`)을 더하고 이번 기간 날짜의 승인 대기를 뺀 값이 0 밑이면 그만큼이다.
+ *     남는 쪽(+)은 넘어가지 않는다 — 기간 만료로 소멸(또는 수당·이월)하는 몫이다.
+ *   · 두 기간 넘게 뒤의 날짜도 그 날짜가 속한 기간으로 보되 넘어갈 초과사용은 셈하지 않는다(그 사이 발생분이 갚는다).
+ * - **판정 단위는 시작일이다** — 승인하면 원장에 시작일 날짜로 한 줄이 적히고(lib/leave-service.ts) 엔진이
+ *   그 날짜로 기간을 가르므로, 기념일을 걸친 신청은 시작일이 속한 기간의 것으로 통째로 센다.
+ * - 연차 미적용 직원은 법정 발생분이 없어 기간 개념이 없다 — 언제나 지금 잔여(관리자 부여분)다.
+ *
+ * 날짜는 앱의 다른 날짜와 같이 UTC 자정으로 넘긴다(`2026-12-15T00:00:00Z`).
+ */
+export function leavePoolFor(input: {
+  /** 휴가 시작일 */
+  start: Date;
+  hireDate: Date;
+  /** 판정 시점 */
+  now: Date;
+  eligible: boolean;
+  /** 지금 잔여 — 엔진의 `summary.remaining` */
+  remaining: number;
+  /** 1년 미만: 기념일 전까지 더 발생할 월 개근분 — `summary.period.scheduled` */
+  scheduled?: number;
+  /** 원장의 연차 사용 줄(날짜·일수). 기간으로 여기서 거르므로 전부 넘겨도 된다 */
+  futureUses: { date: Date; days: number }[];
+  /** 승인 대기(중간결재 대기 포함) 연차 신청 — 시작일·일수 */
+  pendings: { start: Date; days: number }[];
+}): LeavePool {
+  const cur = currentLeavePeriod(input.hireDate, input.now);
+  const curEnd = cur.endExclusive.getTime();
+  const sum = (xs: number[]) => r2(xs.reduce((a, n) => a + Math.abs(n), 0));
+  const pendingCurrent = sum(input.pendings.filter((p) => p.start.getTime() < curEnd).map((p) => p.days));
+
+  if (!input.eligible || input.start.getTime() < curEnd) {
+    // 미적용 직원은 기간이 없으니 대기도 전부 센다(부여분 하나를 두고 다투는 신청들이다)
+    const pending = input.eligible ? pendingCurrent : sum(input.pendings.map((p) => p.days));
+    return { scope: "CURRENT", remaining: r2(input.remaining), pending };
+  }
+
+  const tp = currentLeavePeriod(input.hireDate, input.start); // 휴가 시작일이 속한 기간
+  const from = tp.start.getTime();
+  const to = tp.endExclusive.getTime();
+  const within = (t: number) => t >= from && t < to;
+  const grant = annualLeaveDays(tp.serviceYear - 1);
+  // 바로 다음 기간일 때만 넘어갈 초과사용을 셈한다
+  const projected = r2(input.remaining + Math.max(0, input.scheduled ?? 0) - pendingCurrent);
+  const debt = from === curEnd ? r2(Math.max(0, -projected)) : 0;
+  const used = sum(input.futureUses.filter((u) => within(u.date.getTime())).map((u) => u.days));
+  const pending = sum(input.pendings.filter((p) => within(p.start.getTime())).map((p) => p.days));
+  return {
+    scope: "NEXT",
+    remaining: r2(grant - debt - used),
+    pending,
+    next: { start: ymdUtc(tp.start), end: ymdUtc(new Date(to - DAY_MS)), grant, debt, used },
+  };
+}
+
+/** 풀(`leavePoolFor`)에 비춰 이번 신청을 판정한다 — 다음 기간이면 그 근거를 판정값에 싣는다 */
+export function checkAgainstPool(input: { leaveType: string; days: number; pool: LeavePool }): OverdraftCheck {
+  const c = checkOverdraft({
+    leaveType: input.leaveType,
+    remaining: input.pool.remaining,
+    pending: input.pool.pending,
+    days: input.days,
+  });
+  return input.pool.next ? { ...c, next: input.pool.next } : c;
+}
 
 /**
  * 이번 신청이 잔여를 넘는지 판정한다.
@@ -64,17 +177,122 @@ export function showConsentUpfront(remaining: number, pending: number): boolean 
 
 const d = (n: number) => `${n}일`;
 
-/** 모달·포털에 띄울 안내 (mrkdwn — `*굵게*`) */
-export function overdraftNoticeText(c: Pick<OverdraftCheck, "remaining" | "pending" | "days" | "after">, opts?: { upfront?: boolean }): string {
-  const figures = opts?.upfront
-    ? `현재 잔여 연차 *${d(c.remaining)}*${c.pending > 0 ? ` (승인 대기 ${d(c.pending)} 반영 시 *${d(r2(c.remaining - c.pending))}*)` : ""}`
-    : `현재 잔여 *${d(c.remaining)}*${c.pending > 0 ? ` − 승인 대기 ${d(c.pending)}` : ""} − 이번 신청 ${d(c.days)} → *신청 후 ${d(c.after)}*`;
+type NoticeFigures = Pick<OverdraftCheck, "remaining" | "pending" | "days" | "after"> & { next?: NextPeriodInfo };
+
+/** 「발생 예정 15일 − 이번 기간 초과사용 2일 − 이미 승인된 3일」 — 뺄 것이 없으면 「발생 예정 15일」 만 */
+function nextBasisText(n: NextPeriodInfo): string {
+  return (
+    `발생 예정 ${d(n.grant)}` +
+    (n.debt > 0 ? ` − 이번 기간 초과사용 ${d(n.debt)}` : "") +
+    (n.used > 0 ? ` − 이미 승인된 ${d(n.used)}` : "")
+  );
+}
+
+/**
+ * 모달·포털에 띄울 안내 (mrkdwn — `*굵게*`).
+ * - `c.next` 가 있으면 **다음 연차기간 기준의 초과**다 — 그 기간에 새로 발생할 연차까지 넘는 신청이라 수치를 그 기간으로 적는다.
+ * - `nextPeriodFrom`(양식을 열 때) — 그 날짜 이후의 휴가는 새로 발생하는 연차에서 빠져 동의가 필요 없다고 알린다.
+ *   양식을 열 때는 날짜를 모르므로 이번 기간 잔여만으로 띄우는데, 그대로 두면 다음 기간 휴가를 내려는
+ *   사람도 동의란을 체크해야 하는 줄 안다.
+ */
+export function overdraftNoticeText(c: NoticeFigures, opts?: { upfront?: boolean; nextPeriodFrom?: string | null }): string {
+  const figures = c.next
+    ? `다음 연차기간(${c.next.start} ~ ${c.next.end}) 사용 가능 *${d(c.remaining)}*` +
+      (c.next.debt > 0 || c.next.used > 0 ? ` (${nextBasisText(c.next)})` : "") +
+      `${c.pending > 0 ? ` − 승인 대기 ${d(c.pending)}` : ""} − 이번 신청 ${d(c.days)} → *신청 후 ${d(c.after)}*`
+    : opts?.upfront
+      ? `현재 잔여 연차 *${d(c.remaining)}*${c.pending > 0 ? ` (승인 대기 ${d(c.pending)} 반영 시 *${d(r2(c.remaining - c.pending))}*)` : ""}`
+      : `현재 잔여 *${d(c.remaining)}*${c.pending > 0 ? ` − 승인 대기 ${d(c.pending)}` : ""} − 이번 신청 ${d(c.days)} → *신청 후 ${d(c.after)}*`;
   return (
     `⚠️ *사용할 수 있는 연차를 초과한 신청입니다*\n${figures}\n\n` +
     `근로기준법상 연차휴가는 이미 발생한 일수 안에서 사용하는 것이 원칙이라, 잔여가 마이너스(−)가 되는 ` +
     `연차는 그대로는 사용할 수 없습니다. 다만 아래 내용에 동의하시면 *앞으로 발생할 연차를 미리 당겨 쓰는 것*으로 처리해 신청할 수 있습니다.\n` +
     `• 이후 발생하는 연차로 초과분이 먼저 채워집니다.\n` +
-    `• 퇴직 시점까지 다 채워지지 않은 초과분은 *초과 일수 × 1일 통상임금*으로 계산해 *퇴직월 급여에서 공제*합니다.`
+    `• 퇴직 시점까지 다 채워지지 않은 초과분은 *초과 일수 × 1일 통상임금*으로 계산해 *퇴직월 급여에서 공제*합니다.` +
+    (opts?.upfront && opts.nextPeriodFrom && !c.next
+      ? `\n\nℹ️ *${opts.nextPeriodFrom} 이후 날짜*의 휴가는 그날 새로 발생하는 연차에서 차감되므로 초과 사용이 아닙니다 — ` +
+        `그런 신청은 아래 동의 없이 그대로 제출하면 됩니다.`
+      : "")
+  );
+}
+
+/**
+ * **다음 연차기간의 연차를 미리 신청한 건** — 초과 사용이 아니라 동의를 받지 않는다. 알리기만 한다.
+ * 해당하지 않으면(이번 기간의 신청이거나 그 기간 발생분까지 넘는 신청) null.
+ */
+export function nextPeriodNoticeText(c: NoticeFigures & { overdrawn?: boolean }): string | null {
+  if (!c.next || c.overdrawn || c.after < 0) return null;
+  const n = c.next;
+  return (
+    `ℹ️ *다음 연차기간의 연차를 미리 신청한 건입니다*\n` +
+    `휴가 시작일이 다음 연차기간(${n.start} ~ ${n.end})에 들어, 그날 새로 발생하는 연차 ${d(n.grant)}에서 차감됩니다 — ` +
+    `이번 기간 잔여와 무관하고 초과 사용이 아닙니다.\n` +
+    `• ${nextBasisText(n)}${c.pending > 0 ? ` − 승인 대기 ${d(c.pending)}` : ""} − 이번 신청 ${d(c.days)} → 승인 시 그 기간 잔여 *${d(c.after)}*`
+  );
+}
+
+/**
+ * 승인 카드·결재 DM·접수 안내에 붙는 한 줄 — 현재 잔여만 보고 '잔여도 없는데?' 하지 않게.
+ *
+ * `existing` 은 **이미 접수된 신청을 나중에 다시 비출 때**(중간결재 뒤 카드·승인 직전) 켠다. 접수 때는 그 기간
+ * 발생분 안이었는데 그 뒤 관리자 직접 반영 등으로 넘게 된 경우에도 줄을 지우지 않고 사실대로 적는다 —
+ * 지우면 승인자가 다음 기간의 신청이라는 것조차 모른다. 접수 때(`existing` 없음)는 넘으면 동의 절차라 null.
+ */
+export function nextPeriodLine(
+  c: NoticeFigures & { overdrawn?: boolean },
+  opts: { existing?: boolean } = {}
+): string | null {
+  if (!c.next) return null;
+  if (c.after < 0)
+    return opts.existing
+      ? `ℹ️ *다음 연차기간 연차* — ${c.next.start} 에 새로 발생하는 ${d(c.next.grant)}에서 차감 · ` +
+          `승인 시 그 기간 잔여 ${d(c.after)} — 그 기간 발생분을 넘으니 확인이 필요합니다`
+      : null;
+  return (
+    `ℹ️ *다음 연차기간 연차* — ${c.next.start} 에 새로 발생하는 ${d(c.next.grant)}에서 차감 · ` +
+    `승인 시 그 기간 잔여 ${d(c.after)} (현재 잔여와 무관 · 초과 사용 아님)`
+  );
+}
+
+/**
+ * 승인 결과 카드·기록 채널·승인 알림에 붙는 짧은 말 — 「반영 후 잔여」가 그대로인 까닭.
+ * 승인은 이미 접수된 신청에 하는 일이라 그 기간 잔여가 마이너스여도 그대로 적는다(숨기지 않는다).
+ */
+export function nextPeriodShortNote(c: NoticeFigures): string | null {
+  if (!c.next) return null;
+  return `다음 연차기간(${c.next.start}~) 발생분에서 차감 · 그 기간 잔여 ${d(c.after)} 예정`;
+}
+
+/**
+ * 그 전 기준(날짜와 무관하게 이번 기간 잔여로 판정)으로 받아 둔 동의 기록에 다는 알림.
+ * 신청 시점에 이미 **다음 연차기간 날짜**였고 그 기간에 발생할 연차 안이었다면, 지금 기준으로는 동의가
+ * 필요 없던 신청이다. 기록은 그때 보인 문구 그대로 남기되(고치지 않는다) 읽는 사람이 오해하지 않게 적는다.
+ * 해당하지 않으면 null — 새 기준으로 받은 기록(`figures.next` 가 있다)은 진짜 초과라 달지 않는다.
+ */
+export function legacyNextPeriodNote(a: {
+  hireDate: Date;
+  consentAt: Date;
+  start: Date;
+  days: number;
+  eligible: boolean;
+  /** 기록에 다음 기간 근거가 있는가 — 있으면 새 기준으로 받은 동의다 */
+  hasNextFigures: boolean;
+}): string | null {
+  if (!a.eligible || a.hasNextFigures) return null;
+  const pool = leavePoolFor({
+    start: a.start,
+    hireDate: a.hireDate,
+    now: a.consentAt,
+    eligible: true,
+    remaining: 0,
+    futureUses: [],
+    pendings: [],
+  });
+  if (!pool.next || a.days > pool.next.grant) return null;
+  return (
+    `신청 시점 기준 다음 연차기간(${pool.next.start} ~ ${pool.next.end})의 휴가입니다 — 그날 새로 발생하는 연차 ` +
+    `${d(pool.next.grant)}에서 차감되므로 초과 사용이 아닙니다. 지금은 이런 신청에 동의를 받지 않으며, ` +
+    `이 기록은 그 전 기준(신청일의 잔여로 판정)으로 받은 것입니다.`
   );
 }
 
@@ -87,8 +305,11 @@ export const OVERDRAFT_CONSENT_REQUIRED =
   "잔여 연차를 초과하는 신청입니다. 안내를 확인하고 동의란에 체크해야 제출할 수 있습니다.";
 
 /** 승인 카드·결재 DM 에 붙는 한 줄 — 승인자가 초과 신청임을 모르고 누르지 않게 */
-export function overdraftApprovalLine(after: number): string {
-  return `⚠️ *잔여 초과 신청* — 승인 시 잔여 ${d(after)} · 신청자가 퇴직 시 초과분 급여 공제에 동의함`;
+export function overdraftApprovalLine(after: number, next?: Pick<NextPeriodInfo, "start"> | null): string {
+  // 다음 연차기간 기준의 초과면 어느 기간의 잔여인지 적는다 — 그냥 '잔여' 라 적으면 현재 잔여로 읽힌다
+  return next
+    ? `⚠️ *잔여 초과 신청* — 다음 연차기간(${next.start}~) 기준, 승인 시 그 기간 잔여 ${d(after)} · 신청자가 퇴직 시 초과분 급여 공제에 동의함`
+    : `⚠️ *잔여 초과 신청* — 승인 시 잔여 ${d(after)} · 신청자가 퇴직 시 초과분 급여 공제에 동의함`;
 }
 
 /* ============================== 동의 기록 ============================== */
@@ -115,8 +336,11 @@ export interface OverdraftConsentRecord {
   account: string | null;
   employee: { id: number; name: string; department: string | null };
   leave: { type: string; typeLabel: string; start: string; end: string; days: number };
-  /** 신청 시점 수치 — 잔여(승인분만) · 승인 대기 · 이번 신청 · 모두 승인 시 잔여 */
-  figures: { remaining: number; pending: number; days: number; after: number };
+  /**
+   * 신청 시점 수치 — 잔여(승인분만) · 승인 대기 · 이번 신청 · 모두 승인 시 잔여.
+   * `next` 가 있으면 **다음 연차기간 기준**으로 판정한 초과다(그 기간에 발생할 연차까지 넘는 신청).
+   */
+  figures: { remaining: number; pending: number; days: number; after: number; next?: NextPeriodInfo };
   /** 신청자에게 보인 안내문 (서식 기호를 뺀 평문) */
   notice: string;
   /** 신청자가 체크한 동의 문구 */
@@ -126,14 +350,14 @@ export interface OverdraftConsentRecord {
 const ymdOf = (d: Date) => d.toISOString().slice(0, 10);
 
 export function buildConsentRecord(input: {
-  check: Pick<OverdraftCheck, "remaining" | "pending" | "days" | "after">;
+  check: Pick<OverdraftCheck, "remaining" | "pending" | "days" | "after" | "next">;
   channel: ConsentChannel;
   account: string | null;
   employee: { id: number; name: string; department: string | null };
   leave: { type: string; typeLabel: string; start: Date; end: Date; days: number };
   at: Date;
 }): OverdraftConsentRecord {
-  const { remaining, pending, days, after } = input.check;
+  const { remaining, pending, days, after, next } = input.check;
   return {
     v: 1,
     agreedAt: input.at.toISOString(),
@@ -141,8 +365,9 @@ export function buildConsentRecord(input: {
     account: input.account,
     employee: { id: input.employee.id, name: input.employee.name, department: input.employee.department ?? null },
     leave: { type: input.leave.type, typeLabel: input.leave.typeLabel, start: ymdOf(input.leave.start), end: ymdOf(input.leave.end), days: input.leave.days },
-    figures: { remaining, pending, days, after },
-    notice: overdraftNoticeText({ remaining, pending, days, after }).replaceAll("*", ""),
+    // 이번 기간 기준의 기록은 예전과 같은 모양이다(next 키가 없다) — 지문·문서가 달라지지 않는다
+    figures: { remaining, pending, days, after, ...(next ? { next } : {}) },
+    notice: overdraftNoticeText({ remaining, pending, days, after, next }).replaceAll("*", ""),
     label: OVERDRAFT_CONSENT_LABEL,
   };
 }
@@ -199,8 +424,12 @@ export function consentRecordHtml(args: {
       ? `${L.typeLabel} · ${ymdOf(L.start)}${L.end.getTime() !== L.start.getTime() ? ` ~ ${ymdOf(L.end)}` : ""} (${L.days}일)`
       : "-";
   const row = (k: string, v: string) => `<tr><th>${esc(k)}</th><td>${v}</td></tr>`;
+  const nx = r?.figures.next;
   const figures = r
-    ? row("신청 시점 잔여", `${r.figures.remaining}일 (승인된 사용분만 반영)`) +
+    ? (nx
+        ? row("판정 기준", `다음 연차기간 ${esc(nx.start)} ~ ${esc(nx.end)} — ${esc(nextBasisText(nx))}`) +
+          row("그 기간 사용 가능", `${r.figures.remaining}일 (승인된 사용분만 반영)`)
+        : row("신청 시점 잔여", `${r.figures.remaining}일 (승인된 사용분만 반영)`)) +
       row("승인 대기 중인 연차", `${r.figures.pending}일`) +
       row("이번 신청", `${r.figures.days}일`) +
       row("모두 승인 시 잔여", `<b>${r.figures.after}일</b>`)

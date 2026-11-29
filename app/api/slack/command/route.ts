@@ -1,5 +1,5 @@
 import { waitUntil } from "@vercel/functions";
-import { overdraftNoticeText } from "@/lib/leave-overdraft";
+import { nextPeriodNoticeText, overdraftNoticeText } from "@/lib/leave-overdraft";
 import {
   verifySlackSignature,
   slackConfigured,
@@ -161,7 +161,10 @@ export async function POST(req: Request) {
       parsed.start,
       parsed.end,
       res.days!
-    )} (${res.days}일)\n• 현재 ${res.poolLabel} 잔여: ${res.remaining}일\n관리자 승인 후 반영됩니다.` +
+    )} (${res.days}일)\n• 현재 ${res.poolLabel} 잔여: ${res.remaining}일\n` +
+      // 다음 연차기간의 연차를 미리 신청한 건 — 초과 사용이 아니라 동의 없이 접수했다
+      (res.nextPeriod ? `${nextPeriodNoticeText(res.nextPeriod) ?? ""}\n` : "") +
+      `관리자 승인 후 반영됩니다.` +
       `\n\n_업무조치사항까지 함께 적으려면 \`/연차 신청\` 으로 양식을 열어 주세요._`
   );
 }
