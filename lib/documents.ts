@@ -1214,6 +1214,29 @@ export function contractBodies(args: {
   return contractGroups(args).flatMap((g) => g.bodies);
 }
 
+/* ------------------ 서약서·동의서: 위탁계약자를 가리키는 말 ------------------ */
+/**
+ * **위탁계약자의 서류에는 본인을 「근로자」, 계약을 「근로계약」으로 적지 않는다**(v1.67.2 결정 —
+ * 「위탁계약서에는 근로자 대신 다른 말」). 위탁계약서를 쓴 사람을 회사가 내미는 서류가 근로자라 부르면
+ * 회사가 스스로 근로자성을 적는 셈이 된다(위탁계약서 서명란의 '(사용자)' 를 '(위탁자)' 로 고친 것,
+ * 임금공제 동의서의 '임금 ↔ 지급액' 과 같은 원칙).
+ *
+ *  · 본인을 가리키는 말은 강의위탁계약서 서명란과 같은 **「수탁자」**(`signDuo(c, e, "수탁자", "위탁자")`).
+ *  · 계약을 가리키는 말은 **「위탁계약」·「위탁계약서」**.
+ *
+ * 판정은 `isContractorContract(e)` 하나 — 급여 엔진·임금공제 동의서와 같은 함수다. **근로계약자의 문서는
+ * 한 글자도 달라지지 않는다**(직전 버전 출력과 대조 + 테스트).
+ *
+ * ⚠ **이름표만 바꾼다.** 서약서의 알맹이(재직·상사의 지시·취업규칙·징계·인사 고과 같은 말)는 그대로다 —
+ * 그쪽은 낱말이 아니라 조항의 내용이라 무엇으로 바꿀지는 회사가 정해야 한다(CLAUDE.md 의 위탁계약 항목).
+ */
+function partyWords(e: DocEmployee): { contractor: boolean; person: string; contract: string } {
+  const contractor = isContractorContract(e);
+  return contractor
+    ? { contractor, person: "수탁자", contract: "위탁계약" }
+    : { contractor, person: "근로자", contract: "근로계약" };
+}
+
 /* ============================ 복무서약서 ============================ */
 export function pledgeServiceHtml(args: { employee: DocEmployee; company: DocCompany; date?: Date }): string {
   const { employee: e, company: c } = args;
@@ -1512,6 +1535,10 @@ export function pledgeServiceIIHtml(args: {
   const date = args.date ?? new Date();
   const sub = (items: string[]) =>
     items.map((t, i) => `<p class="sub-item">${"가나다라마바사아자차".charAt(i)}. ${esc(t)}</p>`).join("");
+  // 1항이 가리키는 계약 — 근로계약자는 받아 오던 문구 그대로, 위탁계약자는 그 사람이 실제로 쓴 계약서(위탁계약서)
+  const scope = partyWords(e).contractor
+    ? "위탁계약서에 정해진 위탁계약 범위"
+    : "근로계약서 정해진 근로계약범위";
 
   // 조항이 많아 한 장을 넘기기 쉬우므로 compact 로 조판한다 (계약서와 같은 방식)
   return `<div class="compact">${companyHead(c)}
@@ -1520,7 +1547,7 @@ export function pledgeServiceIIHtml(args: {
   <p style="text-align:center" class="muted">- 아 래 -</p>
 
   <div class="clause">
-    <p class="list-num">1. 본인은 근로계약서 정해진 근로계약범위 내에서 진행되는 강의와 관련한 아래의 모든 사항들은 <b>회사의 고유 권한</b>임에 동의하며, 정당한 사유 없이 회사가 정한 내용에 대해 불복하지 아니한다.</p>
+    <p class="list-num">1. 본인은 ${scope} 내에서 진행되는 강의와 관련한 아래의 모든 사항들은 <b>회사의 고유 권한</b>임에 동의하며, 정당한 사유 없이 회사가 정한 내용에 대해 불복하지 아니한다.</p>
     ${sub([
       "강의 시간표 (강의 시간, 강의 대상 학교, 강의 대상 학년, 강의 대상 레벨 등 반구성과 관련된 일체)",
       "기존 수강생의 반 배정 및 반 이동",
@@ -1607,7 +1634,7 @@ export function pledgeSecurityHtml(args: {
       "영업비밀을 제3자의 이익을 위하여 사용하는 행위",
     ])}
 
-    <p class="list-num">3. 본인은 <b>근로계약 종료 후 ${NON_COMPETE_MONTHS}개월</b> 동안 다음 각 호의 행위를 하지 아니한다.</p>
+    <p class="list-num">3. 본인은 <b>${partyWords(e).contract} 종료 후 ${NON_COMPETE_MONTHS}개월</b> 동안 다음 각 호의 행위를 하지 아니한다.</p>
     ${sub(afterTerm)}
 
     <p class="list-num">4. 본인은 업무 수행에 따라 사용하던 서적, 메모, 각서, 매뉴얼, 노트북, 외장하드, USB, 도안, 산출내역, 각종 기록 및 문서 등에 기재된 정보(사본을 포함한다)는 회사의 독점적인 재산임에 동의하고 회사가 이를 요구할 경우에는 언제든지 이를 제출하여야 한다. 이 경우 정보가 기재된 노트북, 서류 등이 개인 소유인 경우에도 회사의 요청이 있는 경우 이를 제출한다.</p>
@@ -1632,7 +1659,7 @@ export function consentPromotionHtml(args: {
   return `${companyHead(c)}
   <div class="doc-title">확 인 서</div>
   <p style="text-align:center" class="muted">(프로필 홍보 활용 동의)</p>
-  <p><b>${esc(c.name)}</b> (이하 "갑") 과 근로자 <b>${esc(e.name)}</b> 은(는) 아래와 같이 확인, 확약합니다.</p>
+  <p><b>${esc(c.name)}</b> (이하 "갑") 과 ${partyWords(e).person} <b>${esc(e.name)}</b> 은(는) 아래와 같이 확인, 확약합니다.</p>
   <p style="text-align:center" class="muted">- 아 래 -</p>
 
   <div class="clause">
@@ -1685,6 +1712,8 @@ export function pledgeHarassmentHtml(args: {
 }): string {
   const { employee: e, company: c } = args;
   const date = args.date ?? new Date();
+  // '동료 근로자' 는 서약하는 본인도 근로자라는 말이 된다 — 위탁계약자에게는 복무서약서가 쓰는 말(동료 강사·직원)로 적는다
+  const peers = partyWords(e).contractor ? "동료 강사·직원" : "동료 근로자";
   return `${companyHead(c)}
   <div class="doc-title">서 약 서</div>
   <p style="text-align:center" class="muted">(직장 내 괴롭힘 근절)</p>
@@ -1698,7 +1727,7 @@ export function pledgeHarassmentHtml(args: {
   <p style="margin-top:10px">상기 본인은 직장 내 괴롭힘을 근절하고 상호 존중하는 직장 분위기 조성을 위해 모범이 될 것을 다짐하며 각 호와 같이 서약한다.</p>
   <div class="clause">
     <p class="list-num">1. 우리는 '상호 존중하고 배려'하는 마음으로 건강한 직장문화 조성을 위해 노력한다.</p>
-    <p class="list-num">2. 우리는 직무수행 시 인격적인 불이익이나 처우를 하지 아니하며, '동료 근로자 등 이해 관계자'의 인권을 존중한다.</p>
+    <p class="list-num">2. 우리는 직무수행 시 인격적인 불이익이나 처우를 하지 아니하며, '${peers} 등 이해 관계자'의 인권을 존중한다.</p>
     <p class="list-num">3. 우리는 공정한 직무수행을 저해하는 부당한 업무 및 사적 지시를 하지 않으며, 자신에게 부여된 지위와 권한을 남용하지 않는다.</p>
     <p class="list-num">4. 우리는 직장 내 괴롭힘 행위를 예방하는 활동에 적극 참여하고, 신고자와 피해자 보호에 앞장선다.</p>
   </div>
@@ -1933,7 +1962,18 @@ export function newHirePackageGroups(args: {
   bilateralOpts?: PdfOptions;
 }): DocGroup[] {
   const { employee, company, deptPolicy } = args;
-  const one = { employee, company };
+  // 서약서·동의서를 내는 사람의 지위(위탁/근로)와 세무구분은 **그 계약의 조건**으로 본다(없는 옛 계약만 카드로
+  // 물러난다). 카드는 '오늘' 의 거울이라, 미리 만든 계약·갱신 계약의 패키지를 카드로 정하면 한 묶음 안에서
+  // 계약서는 위탁인데 서약서는 「근로자」로 적히는 식으로 갈린다(계약서 세트의 확인서들·제4조 문구와 같은 원칙).
+  // 이 조건으로 정해지는 것: 위탁계약자의 「수탁자」·「위탁계약」 표기(`partyWords`), 임금공제 동의서의 4대보험·
+  // '임금 ↔ 지급액' 문구(`deductsInsurance`), 사업소득세(3.3%) 신청 확인서를 붙일지(`bizIncomeConfirmApplies`).
+  const terms = {
+    payScheme: paySchemeOfTemplate(args.contract.templateKey) ?? employee.payScheme,
+    incomeType: args.contract.incomeType ?? employee.incomeType,
+    isContractor: args.contract.isContractor ?? employee.isContractor,
+    ratioEmployee: args.contract.ratioEmployee ?? employee.ratioEmployee,
+  };
+  const one = { employee: { ...employee, ...terms }, company };
 
   // 서약서·동의서는 **을이 회사에 내는 일방 서류**라 갑의 서명란이 없다.
   // 그래서 각 장 이니셜란(갑·을 상호 서명)도, 쪽번호도 붙이지 않는다.
@@ -1948,21 +1988,11 @@ export function newHirePackageGroups(args: {
   if (deptPolicy?.docPromotion) pledges.push(consentPromotionHtml(one));
   if (deptPolicy?.docHealth) pledges.push(pledgeHealthHtml(one));
   // 사업소득세(3.3%) 신청 확인서 — **3.3% 로 진행하는 근로계약자**에게만(위탁계약 강사는 받지 않는다 — v1.67.1).
-  //  · 판정은 **그 계약의 조건**이 먼저다(없는 옛 계약만 카드로 물러난다) — 카드는 '오늘' 의 거울이라 미리 만든
-  //    계약의 서류를 카드로 정하면 틀린다(계약서 제4조의 4대보험 기준 시급과 같은 원칙).
-  //  · 확인서도 같은 조건으로 그린다 — 조교팀의 3.3% 시급제 계약에 4대보험 기준 시급이 있으면 계약서와 같은
-  //    금액이 실린다.
-  const confirmTerms = {
-    payScheme: paySchemeOfTemplate(args.contract.templateKey) ?? employee.payScheme,
-    incomeType: args.contract.incomeType ?? employee.incomeType,
-    isContractor: args.contract.isContractor ?? employee.isContractor,
-    ratioEmployee: args.contract.ratioEmployee ?? employee.ratioEmployee,
-  };
-  if (bizIncomeConfirmApplies(confirmTerms))
+  // 조교팀의 3.3% 시급제 계약에 4대보험 기준 시급이 있으면 계약서와 같은 금액이 실린다.
+  if (bizIncomeConfirmApplies(terms))
     pledges.push(
       confirmBusinessIncomeHtml({
-        employee: { ...employee, ...confirmTerms },
-        company,
+        ...one,
         insuredHourlyWage: args.contract.insuredHourlyWage ?? null,
         hourlyWage: args.contract.baseWage,
       })
