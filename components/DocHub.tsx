@@ -10,8 +10,8 @@ interface Emp {
   position: string | null;
   /** 위탁계약(프리랜서) — 해촉증명서는 이쪽에만 발급된다 */
   contractor?: boolean;
-  /** 사업소득(3.3%) 계약자 — 사업소득세 신청 확인서는 이쪽에만 발급된다 */
-  freelance?: boolean;
+  /** 3.3%(사업소득)로 진행하는 근로계약자 — 사업소득세 신청 확인서는 이쪽에만 발급된다(위탁계약자 제외) */
+  bizConfirm?: boolean;
 }
 
 export default function DocHub({ employees }: { employees: Emp[] }) {
@@ -51,8 +51,9 @@ export default function DocHub({ employees }: { employees: Emp[] }) {
               <DocButton endpoint="/api/documents/cert" body={{ employeeId: selected.id, type: "CERT_RELEASE" }} label="발급" className="btn-outline w-full" promptPurpose />
             </DocCard>
           )}
-          {/* 사업소득세(3.3%) 신청 확인서 — 3.3% 계약자 전용. 서버도 같은 판정으로 다시 막는다 */}
-          {selected.freelance && (
+          {/* 사업소득세(3.3%) 신청 확인서 — 3.3% 로 진행하는 근로계약자 전용(위탁계약 강사 제외).
+              서버도 같은 판정(bizIncomeConfirmApplies)으로 다시 막는다 */}
+          {selected.bizConfirm && (
             <DocCard title="3.3% 확인서 (계약 중 재확인)" desc="사업소득세(3.3%) 원천징수가 본인의 요청임을 계약 중간에 다시 확인">
               <DocButton
                 endpoint="/api/documents/biz-income-confirm"

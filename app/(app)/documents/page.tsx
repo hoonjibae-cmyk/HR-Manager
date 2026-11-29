@@ -2,6 +2,7 @@ import { prisma } from "@/lib/db";
 import { PageHeader, Pill } from "@/components/ui";
 import DocHub from "@/components/DocHub";
 import { DOCUMENT_TYPE_LABEL, isContractorContract } from "@/lib/constants";
+import { bizIncomeConfirmApplies } from "@/lib/insured-wage";
 import { ymd } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
@@ -31,7 +32,7 @@ export default async function DocumentsPage() {
             department: e.department,
             position: e.position,
             contractor: isContractorContract(e),
-            freelance: e.incomeType === "FREELANCE",
+            bizConfirm: bizIncomeConfirmApplies(e),
           }))}
         />
       </div>

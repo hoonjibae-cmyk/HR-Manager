@@ -29,7 +29,6 @@ import {
   defaultsToFreelance,
   incomeTypeOnDepartmentChange,
   insuredWageApplies,
-  insuredWageRequired,
   insuredWageError,
   mealAllowOnIncomeSwitch,
   INSURED_WAGE_REQUIRED_MESSAGE,
@@ -163,11 +162,11 @@ export default function EmployeeForm({
   const ncMissing =
     (ncRequired && !(Number(f.nonCompetePay) > 0)) || (ncrRequired && !(ncrFrac && ncrFrac > 0));
 
-  // 4대보험 기준 시급 — 초기 계약이 3.3% 시급제 근로계약이면 넣는다. 조교팀은 필수(서버도 다시 막는다)
+  // 4대보험 기준 시급 — 초기 계약이 **조교팀**의 3.3% 시급제 근로계약이면 넣는다(필수 — 서버도 다시 막는다).
+  // 다른 부서는 3.3% 시급제여도 칸이 나오지 않는다.
   const iwShape = { payScheme: f.payScheme, incomeType: f.incomeType, isContractor: false };
-  const iwApplies = !editing && insuredWageApplies(iwShape);
-  const iwRequired = !editing && insuredWageRequired(f.department, iwShape);
-  const iwMissing = iwRequired && !(Number(f.insuredHourlyWage) > 0);
+  const iwApplies = !editing && insuredWageApplies(f.department, iwShape);
+  const iwMissing = iwApplies && !(Number(f.insuredHourlyWage) > 0);
 
   // 사업소득용 계좌 칸 — 근로소득(이 회사)과 사업소득(별도 사업장)을 함께 받는 직원에게만 보인다
   // (비율제 근로계약 + 근로소득 상한). 이미 값이 있으면 구조가 바뀐 뒤에도 보인다 — 숨기면 지울 길이 없다.
@@ -586,7 +585,6 @@ export default function EmployeeForm({
               value={f.insuredHourlyWage}
               onChange={(v) => set("insuredHourlyWage", v)}
               baseWage={f.baseWage}
-              required={iwRequired}
               skip={f.skipInsuredWage}
               onSkip={(v) => set("skipInsuredWage", v)}
             />

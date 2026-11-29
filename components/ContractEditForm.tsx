@@ -19,7 +19,7 @@ import NonCompeteField from "./NonCompeteField";
 import NonCompeteRatioField from "./NonCompeteRatioField";
 import InsuredWageField from "./InsuredWageField";
 import HiddenAllowanceNotice from "./HiddenAllowanceNotice";
-import { insuredWageApplies, insuredWageRequired, insuredWageError } from "@/lib/insured-wage";
+import { insuredWageApplies, insuredWageError } from "@/lib/insured-wage";
 import { probationMonthOptions, probationOptionLabel } from "@/lib/probation";
 
 export interface ContractSnapshot {
@@ -124,9 +124,9 @@ export default function ContractEditForm({
     schedule: parseSchedule(schedule ?? "[]"),
   };
 
-  // 4대보험 기준 시급 — 3.3% 로 맺는 시급제 근로계약만. 수정에서는 필수로 막지 않는다(옛 계약 오타 정정)
+  // 4대보험 기준 시급 — **조교팀**의 3.3% 시급제 근로계약만. 수정에서는 필수로 막지 않는다(옛 계약 오타 정정)
   const iwShape = { payScheme: f.payScheme, incomeType: f.incomeType, isContractor: contractorNow };
-  const iwApplies = insuredWageApplies(iwShape);
+  const iwApplies = insuredWageApplies(department, iwShape);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -368,7 +368,6 @@ export default function ContractEditForm({
           value={f.insuredHourlyWage}
           onChange={(v) => set("insuredHourlyWage", v)}
           baseWage={f.baseWage}
-          required={insuredWageRequired(department, iwShape)}
         />
       )}
       {ncApplies && (

@@ -8,19 +8,20 @@ import {
 } from "@/lib/insured-wage";
 
 /**
- * 4대보험 기준 시급 입력 — **3.3%(사업소득)로 맺는 시급제 근로계약**에서만 쓴다(lib/insured-wage.ts).
+ * 4대보험 기준 시급 입력 — **조교팀의 3.3%(사업소득) 시급제 근로계약**에서만 쓴다
+ * (`insuredWageApplies` — lib/insured-wage.ts. 다른 부서의 계약에는 이 칸이 나오지 않는다).
  *
  * 위의 「시급」 칸은 3.3% 기준 시급이다. 여기 넣은 금액은 근로계약서 제4조 ① 아래에
  * 「위 시급은 3.3% 기준 시급이며 4대보험으로 진행할 경우의 시급은 아래 기준을 따른다」와 함께 찍힌다.
  * **급여 산정에는 쓰지 않는다** — 4대보험으로 전환하면 세무구분을 바꾼 새 계약의 시급으로 적는다.
- * 조교팀은 필수다 — 새 계약(onSkip 이 있음)에서 비워 두려면 '적지 않음' 을 직접 체크해야 한다.
+ * 새 계약(onSkip 이 있음)에서는 필수다 — 비워 두려면 '적지 않음' 을 직접 체크해야 한다. 조건 수정(onSkip 없음)은
+ * 막지 않고 알리기만 한다(이미 서명한 옛 계약의 오타 정정까지 막지 않게).
  * 검사는 서버와 같은 함수를 쓴다 — 화면이 통과시킨 값을 서버가 거절하지 않게.
  */
 export default function InsuredWageField({
   value,
   onChange,
   baseWage,
-  required,
   skip,
   onSkip,
 }: {
@@ -28,8 +29,6 @@ export default function InsuredWageField({
   onChange: (v: string) => void;
   /** 위의 시급 칸(3.3% 기준 시급) — 두 시급의 차이를 미리 보여 준다 */
   baseWage: string | number;
-  /** 조교팀의 3.3% 시급제 근로계약 */
-  required: boolean;
   /** 새 계약만 — 문구 없이 저장(이미 서명한 옛 계약을 옮겨 적는 경우 등) */
   skip?: boolean;
   onSkip?: (v: boolean) => void;
@@ -40,25 +39,21 @@ export default function InsuredWageField({
   const diff = !error ? insuredWageDiff(base, amount) : null;
   const warning = !error ? insuredWageWarning(base, amount) : null;
   const won = (n: number) => Math.round(n).toLocaleString();
-  const missing = required && !(amount > 0);
+  const missing = !(amount > 0);
   const warn = missing && !skip;
 
   return (
     <div className={`border rounded-lg p-3 ${warn ? "border-amber-300 bg-amber-50/60" : "border-slate-200"}`}>
       <div className="flex flex-wrap items-center gap-2">
         <span className="label text-[11px] mb-0">4대보험 기준 시급 (원)</span>
-        {required ? (
-          <span className="pill bg-brand-100 text-brand-700">조교팀 필수</span>
-        ) : (
-          <span className="text-[11px] text-slate-400">선택 — 비우면 계약서에 그 문구가 들어가지 않습니다</span>
-        )}
+        <span className="pill bg-brand-100 text-brand-700">{onSkip ? "조교팀 필수" : "조교팀 전용"}</span>
       </div>
       <input
         type="number"
         min={0}
         step={10}
         className="input mt-1"
-        placeholder={required ? "예: 11000" : "없으면 비움"}
+        placeholder="예: 11000"
         value={value}
         onChange={(e) => onChange(e.target.value)}
       />
@@ -93,7 +88,7 @@ export default function InsuredWageField({
         <p className="text-[11px] text-amber-700 mt-1 break-keep">
           {onSkip
             ? "조교팀의 3.3% 계약서에는 4대보험으로 진행할 때의 시급이 들어가야 합니다 — 금액을 넣어 주세요."
-            : "비워 두면 이 계약서에는 4대보험 기준 시급 문구가 들어가지 않습니다 — 조교팀 계약이면 금액을 넣으세요."}
+            : "비워 두면 이 계약서에는 4대보험 기준 시급 문구가 들어가지 않습니다 — 서명 전인 계약이면 금액을 넣으세요."}
         </p>
       )}
     </div>

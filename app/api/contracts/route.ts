@@ -6,7 +6,7 @@ import { templateKeyOf, normalizeContractTimeline, refreshEmployeeCard } from "@
 import { parseSchedule } from "@/lib/constants";
 import { parseProbationMonths, PROBATION_MONTHS } from "@/lib/probation";
 import { normalizeRatioTerms } from "@/lib/ratio-employee";
-import { resolveInsuredWage, insuredWageRequired, INSURED_WAGE_REQUIRED_MESSAGE } from "@/lib/insured-wage";
+import { resolveInsuredWage, insuredWageApplies, INSURED_WAGE_REQUIRED_MESSAGE } from "@/lib/insured-wage";
 import {
   resolveNonCompetePay,
   nonCompeteRequired,
@@ -128,9 +128,10 @@ export async function POST(req: Request) {
       { status: 400 }
     );
 
-  // 4대보험 기준 시급 — 3.3% 로 맺는 시급제 근로계약만. **조교팀은 새 계약마다 반드시 적는다**
-  // (계약서 제4조에 「4대보험으로 진행할 경우의 시급」으로 찍힌다). 넣지 않으려면 화면에서 명시적으로
-  // 체크해야 하고(skipInsuredWage) 작업 이력에 남는다. 요청에 없으면 지금 적용 중인 계약의 값을 잇는다.
+  // 4대보험 기준 시급 — **조교팀**의 3.3% 시급제 근로계약만(다른 부서는 대상이 아니라 넘어온 값도 버린다).
+  // 대상이면 **새 계약마다 반드시 적는다**(계약서 제4조에 「4대보험으로 진행할 경우의 시급」으로 찍힌다).
+  // 넣지 않으려면 화면에서 명시적으로 체크해야 하고(skipInsuredWage) 작업 이력에 남는다.
+  // 요청에 없으면 지금 적용 중인 계약의 값을 잇는다.
   const prevInsured =
     body.insuredHourlyWage === undefined
       ? (
@@ -142,9 +143,14 @@ export async function POST(req: Request) {
         )?.insuredHourlyWage ?? null
       : null;
   const insuredShape = { payScheme, incomeType, isContractor };
-  const iw = resolveInsuredWage({ raw: body.insuredHourlyWage, fallback: prevInsured, ...insuredShape });
+  const iw = resolveInsuredWage({
+    department: emp.department,
+    raw: body.insuredHourlyWage,
+    fallback: prevInsured,
+    ...insuredShape,
+  });
   if (iw.error) return NextResponse.json({ error: iw.error }, { status: 400 });
-  const iwMissing = insuredWageRequired(emp.department, insuredShape) && !iw.value;
+  const iwMissing = insuredWageApplies(emp.department, insuredShape) && !iw.value;
   const skipInsuredWage = iwMissing && body.skipInsuredWage === true;
   if (iwMissing && !skipInsuredWage)
     return NextResponse.json(

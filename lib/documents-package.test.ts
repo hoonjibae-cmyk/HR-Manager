@@ -166,6 +166,17 @@ describe("세무구분·계약형태가 정하는 서류", () => {
     expect(has(pkg({ incomeType: "EMPLOYEE" }), "사업소득세 신청")).toBe(false);
   });
 
+  it("위탁계약 강사는 3.3% 여도 사업소득세 신청 확인서를 받지 않는다 — 개인사업자 지위 확인서가 그 자리를 맡는다", () => {
+    // 「4대보험 대신 3.3% 를 요청했다」는 확인은 4대보험 대상(근로자)임을 전제하는 말이다 — 위탁계약자에게 받지 않는다
+    const ratio = pkg({ incomeType: "FREELANCE", payScheme: "RATIO" }, { templateKey: "RATIO" });
+    expect(has(ratio, "사업소득세 신청")).toBe(false);
+    expect(has(ratio, "개인사업자 지위 확인서")).toBe(true);
+    // 시급제 위탁(위탁 체크)도 같다
+    const hourly = pkg({ incomeType: "FREELANCE", payScheme: "HOURLY" }, { templateKey: "HOURLY", isContractor: true });
+    expect(has(hourly, "사업소득세 신청")).toBe(false);
+    expect(has(hourly, "개인사업자 지위 확인서")).toBe(true);
+  });
+
   it("인센티브 계약자는 퇴직유보금 확인서를 받는다", () => {
     const b = pkg({ payScheme: "INCENTIVE" }, { templateKey: "INCENTIVE" });
     expect(has(b, RETENTION_DOC)).toBe(true);

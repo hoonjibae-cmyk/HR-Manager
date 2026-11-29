@@ -13,7 +13,7 @@ import {
   ratioPctLabel,
 } from "./non-compete";
 import { bizPayerMissingMessage, DEFAULT_BIZ_PAYER_SERVICE, hasSplitIncome } from "./ratio-employee";
-import { insuredWageApplies, type BizIncomeConfirmVariant } from "./insured-wage";
+import { insuredWageApplies, bizIncomeConfirmApplies, type BizIncomeConfirmVariant } from "./insured-wage";
 
 /**
  * 부서가 정하는 서류 정책 — 어떤 서류를 발급할지.
@@ -124,9 +124,9 @@ export interface DocContract {
    */
   incomeType?: string | null;
   /**
-   * 4대보험 기준 시급 — **3.3% 로 맺는 시급제 근로계약**에만. 값이 있으면 제4조 ① 아래에 「위 시급은 3.3% 기준
-   * 시급이며 4대보험으로 진행할 경우의 시급은 아래 기준을 따른다」와 함께 찍힌다. 없으면 계약서는 예전 그대로다.
-   * lib/insured-wage.ts
+   * 4대보험 기준 시급 — **조교팀의 3.3% 시급제 근로계약**에만. 값이 있으면 제4조 ① 아래에 「위 시급은 3.3% 기준
+   * 시급이며 4대보험으로 진행할 경우의 시급은 아래 기준을 따른다」와 함께 찍힌다. 없으면(또는 조교팀이 아니면)
+   * 계약서는 예전 그대로다. lib/insured-wage.ts
    */
   insuredHourlyWage?: number | null;
   /** 포괄임금 — 기본급 산정시간(월). 없으면 근로시간표에서 환산 */
@@ -553,14 +553,16 @@ export function contractHtml(args: {
     const breakLine = e.breakPaid
       ? "유급으로 하여 근로시간에 포함한다"
       : "무급으로 하여 근로시간에서 제외한다";
-    // 3.3%(사업소득 원천징수)로 맺는 시급제 근로계약 — 4대보험으로 진행할 때의 시급을 ① 아래에 따로 적는다
+    // **조교팀**의 3.3%(사업소득 원천징수) 시급제 근로계약 — 4대보험으로 진행할 때의 시급을 ① 아래에 따로 적는다
     // (2026-11 요청: 「위 시급은 3.3% 기준 시급이며 4대보험으로 진행할 경우의 시급은 아래 기준을 따른다」).
     //  · **① 에 딸린 문단**으로 둔다 — 항을 하나 늘리면 ②~⑥ 과 ④ 의 '제③항' 참조가 밀려, 값이 없는 계약서까지
     //    손대게 된다. 값이 없으면 아래는 빈 문자열이라 계약서가 **예전과 한 글자도 다르지 않다**(테스트로 못박음).
     //  · 세무구분은 **계약의 값**이 진실이다(없는 옛 계약만 카드로 물러난다). 4대보험 계약·위탁계약에는 적지 않는다.
+    //  · **조교팀이 아니면 값이 남아 있어도 적지 않는다**(v1.67.1 — 전환 시 시급이 낮아지는 것은 조교팀에만 적용한다.
+    //    다른 부서 조항(토요일 당번제·스케줄 통보)처럼 부서 이름으로 가른다).
     //  · 낮춰 적은 시급이 해가 바뀌어 최저임금 밑으로 내려가도 계약서가 스스로 막는다(최저임금법 §6③).
     const insured =
-      insuredWageApplies({
+      insuredWageApplies(e.department, {
         payScheme: "HOURLY",
         incomeType: ct.incomeType ?? e.incomeType,
         isContractor: ct.isContractor ?? e.isContractor,
@@ -1708,10 +1710,17 @@ export function pledgeHarassmentHtml(args: {
 /* ==================== 사업소득세(3.3%) 신청 확인서 ==================== */
 /**
  * 4대보험 취득신고 대신 사업소득 원천징수를 **본인이 요청**했음을 남기는 서류.
- * 사업소득(FREELANCE) 로 신고하는 직원에게만 나간다. 갈래가 둘이다(2026-11).
+ * **3.3%(사업소득)로 진행하는 근로계약자**에게만 나간다 — 누가 받는지는 `bizIncomeConfirmApplies`
+ * (lib/insured-wage.ts)가 정하고 부르는 쪽(신규입사 패키지 · 단독 발급)이 그것으로 거른다.
+ * **위탁계약 강사는 받지 않는다**(v1.67.1 결정) — 위탁계약자는 4대보험 대상이 아니라는 것이 계약의 입장인데,
+ * 「4대보험 취득 신고를 하지 않고 3.3% 를 요청했다」는 확인을 받으면 그 사람이 근로자였다고 회사가 스스로 적는
+ * 셈이 된다. 그래서 이 서류의 말은 모두 근로계약의 말이다(근로자 · 근로계약관계 · 급여).
+ *
+ * 갈래가 둘이다(2026-11).
  *  · **입사 시**(`INITIAL`, 기본) — 신규입사 패키지에 붙는다.
- *  · **계약 중 재확인**(`RECONFIRM`) — 이미 3.3% 로 진행 중인 직원에게 다시 받는다. 계약 중간에 받는 것이라
- *    처음의 요청과 지금까지의 원천징수 사실을 적고, **지금도 본인의 의사로 같은 방식을 요청한다**는 것을 거듭 적는다.
+ *  · **계약 중 재확인**(`RECONFIRM`) — 이미 3.3% 로 진행 중인 직원에게 다시 받는다(시급제 조교만이 아니라 3.3% 를
+ *    적용 중인 일반 직원도). 계약 중간에 받는 것이라 처음의 요청과 지금까지의 원천징수 사실을 적고,
+ *    **지금도 본인의 의사로 같은 방식을 요청한다**는 것을 거듭 적는다.
  *
  * ## 조항을 이렇게 나눈 이유 — 효력이 갈리는 것을 한 문장에 묶지 않는다
  *
@@ -1719,17 +1728,19 @@ export function pledgeHarassmentHtml(args: {
  *  · **요청 사실·자발성·설명을 들었다는 확인** — 약정이 아니라 사실의 기록이라 효력 다툼과 무관하게 **증거**로 남는다.
  *    이 서류의 실제 값은 여기에 있다. '원하면 전환을 요청할 수 있다' 를 함께 적는 것은 자발성의 뒷받침이다
  *    (되돌릴 길이 없는 요청은 자발적이라고 읽히지 않는다).
- *  · **근로자 부담분은 본인이 낸다**(가.) — 법이 원래 본인 몫으로 정한 것이라 남는다. 회사가 먼저 낸 뒤 돌려받는
+ *  · **근로자 부담분은 본인이 낸다** — 법이 원래 본인 몫으로 정한 것이라 남는다. 회사가 먼저 낸 뒤 돌려받는
  *    근거가 된다(이 약정이 없으면 '알면서 대신 낸 것' 이라며 반환이 막힌 하급심이 있다 — 검색 인용).
- *  · **사업주 부담분까지 본인이 낸다**(나.) · **가산세·과태료·수수료를 본인이 부담한다** — 회사에 지운 법정 부담·
- *    제재를 뒤집는 약정이라 **인정되지 않을 가능성이 높다**. 사업주 부담분을 실제로 부담하게 하면 처벌 규정이 있다
- *    (국민연금법 §128③1호 — 검색 인용으로 확인, 원문 미대조). 회사가 넣기로 정한 조항이라 적되(2026-11 요청:
- *    「행정상 비용은 모두 을의 부담 — 반드시 기재」), **가./나. 와 별도 항으로 떼어** 이 조항들이 무너져도
- *    위의 것들이 함께 무너지지 않게 한다(일부무효 — 민법 §137 단서). 마지막 항이 그 뜻을 문서에 적는다.
+ *  · **가산세·과태료·수수료를 본인이 부담한다** · **불이익이 생기면 모든 책임을 본인이 진다** — 회사에 지운 법정
+ *    제재를 넘기거나 범위를 정하지 않은 약정이라 **인정되지 않을 가능성이 높다**. 회사가 넣기로 정한 조항이라
+ *    적되(2026-11 요청: 「행정상 비용은 모두 을의 부담 — 반드시 기재」), **보험료 조항과 별도 항으로 떼어** 이 조항들이
+ *    무너져도 위의 것들이 함께 무너지지 않게 한다(일부무효 — 민법 §137 단서). 마지막 항이 그 뜻을 문서에 적는다.
  *
- * ⚠ **위탁계약자에게는 '근로자' 로 적지 않는다**(`isContractorContract`) — 당사자를 '수탁자', 관계를 '위탁계약관계',
- *   받는 돈을 '지급액' 으로 적는다. 위탁계약서를 쓴 사람을 이 서류가 근로자라 부르면 회사가 스스로 근로자성을
- *   적는 셈이 된다(임금공제 동의서·은행 이체 표시와 같은 원칙). 4대보험 기준 시급도 적지 않는다(위탁에는 없다).
+ * ⚠ **사업주 부담분은 적지 않는다**(v1.67.1 결정 — 그 전에는 「지금까지 납부하지 아니한 4대보험료 일체(사업주 부담분
+ *   포함)를 본인이 납부한다」고 적었다). 법이 정한 부담 주체를 뒤집는 약정이라 효력이 인정되기 어렵고, 실제로 부담하게
+ *   하면 처벌 규정이 있다(국민연금법 §128③1호 — 검색 인용으로 확인, 원문 미대조).
+ *   **괄호만 지우고 「4대보험료 일체」를 남기지 않는다** — '일체' 는 여전히 사업주 몫까지 가리킨다. 보험료 조항을
+ *   「4대보험료 중 근로자 부담분」으로 한정하고, 받아 오던 「불이익이 발생하는 경우 모든 책임을 본인이 부담」은
+ *   보험료와 떼어 따로 적는다(테스트로 못박음).
  */
 export function confirmBusinessIncomeHtml(args: {
   employee: DocEmployee;
@@ -1738,8 +1749,10 @@ export function confirmBusinessIncomeHtml(args: {
   /** 입사 시(기본) / 계약 중 재확인 */
   variant?: BizIncomeConfirmVariant;
   /**
-   * 4대보험 기준 시급 — 3.3% 시급제 근로계약에 정해 둔 값. 있으면 두 시급을 함께 적는다.
+   * 4대보험 기준 시급 — **조교팀의 3.3% 시급제 근로계약**에 정해 둔 값. 있으면 두 시급을 함께 적는다.
    * **없으면 그 문장을 통째로 뺀다** — 빈칸을 남기면 채우지 않은 채 서명받게 된다.
+   * 조교팀이 아니면(3.3% 를 적용 중인 일반 직원) 값이 넘어와도 적지 않는다 — 전환 시 급여가 낮아지는 것은
+   * 조교팀에만 적용한다(v1.67.1).
    */
   insuredHourlyWage?: number | null;
   /** 현재 시급(3.3% 기준) — 그 계약의 시급. 생략하면 직원 카드의 시급 */
@@ -1748,16 +1761,16 @@ export function confirmBusinessIncomeHtml(args: {
   const { employee: e, company: c } = args;
   const date = args.date ?? new Date();
   const reconfirm = args.variant === "RECONFIRM";
-  const contractor = isContractorContract(e);
-  const party = contractor ? "수탁자" : "근로자";
-  const relation = contractor ? "위탁계약관계" : "근로계약관계";
-  const payWord = contractor ? "지급액" : "급여";
-  const ownShare = contractor ? "본인 부담분" : "근로자 부담분";
-  const joinWord = contractor ? "계약 체결 시" : "입사 시";
   const INSURANCES = "4대보험(국민연금, 건강보험, 고용보험, 산재보험)";
 
-  // 두 시급 — 시급제 근로계약에 4대보험 기준 시급이 정해져 있을 때만
-  const insured = !contractor && e.payScheme === "HOURLY" ? args.insuredHourlyWage ?? 0 : 0;
+  // 두 시급 — 계약서 제4조와 **같은 판정**(조교팀 · 시급제 · 3.3% · 위탁 아님)이고 값이 있을 때만
+  const insured = insuredWageApplies(e.department, {
+    payScheme: e.payScheme,
+    incomeType: e.incomeType,
+    isContractor: e.isContractor,
+  })
+    ? args.insuredHourlyWage ?? 0
+    : 0;
   const wageLine =
     insured > 0
       ? ` 4대보험으로 진행(전환)하는 경우의 시급은 <b>4대보험 기준 시급 ${wonUnit(insured)}</b>으로 한다(현재 시급 ${wonUnit(
@@ -1766,7 +1779,7 @@ export function confirmBusinessIncomeHtml(args: {
       : "";
   const GAP = "4대보험에 가입하는 경우와 가입하지 아니하는 경우의 차이(보험료 부담, 실업급여·산재보상·국민연금 가입기간 등)";
   // 이의 제기 — 받아 오던 문구 그대로(입사 시 확인서 2항의 뒷부분)
-  const noClaim = `${relation} 중 또는 계약 종료 후에도 근로자격 취득 및 ${payWord} 수급과 관련하여 행정적, 민·형사상 이의 제기를`;
+  const noClaim = `근로계약관계 중 또는 계약 종료 후에도 근로자격 취득 및 급여 수급과 관련하여 행정적, 민·형사상 이의 제기를`;
 
   const head: string[] = reconfirm
     ? [
@@ -1778,18 +1791,16 @@ export function confirmBusinessIncomeHtml(args: {
         `본인은 ${noClaim} 일체 하지 아니하며 회사에 어떠한 불이익이 없도록 한다.`,
       ]
     : [
-        `본인 <b>${esc(e.name)}</b> 은(는) 개인사정으로 ${joinWord} ${INSURANCES} 취득 신고를 하지 않고 <b>사업소득세(3.3%)를 원천징수</b>하여 줄 것을 갑에게 요청하였음을 확인한다.`,
+        `본인 <b>${esc(e.name)}</b> 은(는) 개인사정으로 입사 시 ${INSURANCES} 취득 신고를 하지 않고 <b>사업소득세(3.3%)를 원천징수</b>하여 줄 것을 갑에게 요청하였음을 확인한다.`,
         `이는 본인의 자발적인 요청에 기한 것으로 ${noClaim} 일체하지 아니하며 회사에 어떠한 불이익이 없도록 한다.`,
         `본인은 ${GAP}에 관하여 갑의 설명을 듣고 이해하였으며, 본인이 원하는 경우 장래에 향하여 4대보험 가입(전환)을 갑에게 요청할 수 있음을 확인한다.${wageLine}`,
       ];
 
-  // 보험료 — 효력이 갈리는 두 몫을 **서로 다른 문단**에 적는다(가. 는 남고 나. 는 다투어진다)
-  const premium = `본인의 요청 또는 그 밖의 사유로 4대보험에 가입(전환)하거나 4대보험이 소급하여 적용되는 경우, 그에 따라 납부하여야 하는 4대보험료는 다음과 같이 부담한다.</p>
-    <p class="sub-item">가. ${ownShare}(국민연금·건강보험·장기요양보험·고용보험의 본인 부담분)은 소급분을 포함하여 전액 본인이 부담하며, 갑이 이를 먼저 납부한 경우 갑의 청구에 따라 갑에게 지급하거나 본인의 ${payWord}에서 공제하는 방법으로 정산한다.</p>
-    <p class="sub-item">나. 만일 향후 갑에 자의 또는 타의에 의한 불이익이 발생하는 경우 모든 책임을 본인이 부담하며, 지금까지 납부하지 아니한 4대보험료 일체(사업주 부담분 포함)를 본인이 납부한다.`;
+  // 부담 조항 — **한 항에 하나씩**. 보험료는 근로자 부담분으로 한정한다(사업주 부담분은 적지 않는다).
   const tail: string[] = [
-    premium,
+    `본인의 요청 또는 그 밖의 사유로 4대보험에 가입(전환)하거나 4대보험이 소급하여 적용되는 경우, 그에 따라 납부하여야 하는 4대보험료 중 <b>근로자 부담분</b>(국민연금·건강보험·장기요양보험·고용보험의 본인 부담분)은 소급분을 포함하여 전액 본인이 부담하며, 갑이 이를 먼저 납부한 경우 갑의 청구에 따라 갑에게 지급하거나 본인의 급여에서 공제하는 방법으로 정산한다.`,
     `4대보험 전환(소급 적용을 포함한다)에 따른 각종 행정상 비용(수정신고에 따른 가산세, 4대보험 납부지연 관련 과태료·연체금 및 세무 관련 수수료 등 일체)은 모두 "을"(본인)의 부담으로 한다.`,
+    `만일 향후 갑에 자의 또는 타의에 의한 불이익이 발생하는 경우 모든 책임을 본인이 부담한다.`,
     `본 확인서의 일부 조항이 관계 법령에 따라 효력이 없거나 제한되는 경우에도 나머지 조항의 효력에는 영향을 미치지 아니한다.`,
   ];
   if (reconfirm)
@@ -1801,7 +1812,7 @@ export function confirmBusinessIncomeHtml(args: {
   return `${companyHead(c)}
   <div class="doc-title">확 인 서</div>
   <p style="text-align:center" class="muted">(사업소득세 신청${reconfirm ? " — 계약 중 재확인" : ""})</p>
-  <p><b>${esc(c.name)}</b> (이하 "갑") 과 ${party} <b>${esc(e.name)}</b> (이하 "을") 은(는) ${
+  <p><b>${esc(c.name)}</b> (이하 "갑") 과 근로자 <b>${esc(e.name)}</b> (이하 "을") 은(는) ${
     reconfirm ? "계약기간 중인 오늘 아래 사항을 다시 한 번 확인, 확약합니다." : "아래와 같이 확인, 확약합니다."
   }</p>
   <p style="text-align:center" class="muted">- 아 래 -</p>
@@ -1936,11 +1947,22 @@ export function newHirePackageGroups(args: {
   if (deptPolicy?.docPledgeServiceII) pledges.push(pledgeServiceIIHtml(one));
   if (deptPolicy?.docPromotion) pledges.push(consentPromotionHtml(one));
   if (deptPolicy?.docHealth) pledges.push(pledgeHealthHtml(one));
-  // 사업소득세(3.3%) 신청 확인서 — 그 계약에 4대보험 기준 시급이 있으면 계약서와 같은 금액을 함께 적는다
-  if (employee.incomeType === "FREELANCE")
+  // 사업소득세(3.3%) 신청 확인서 — **3.3% 로 진행하는 근로계약자**에게만(위탁계약 강사는 받지 않는다 — v1.67.1).
+  //  · 판정은 **그 계약의 조건**이 먼저다(없는 옛 계약만 카드로 물러난다) — 카드는 '오늘' 의 거울이라 미리 만든
+  //    계약의 서류를 카드로 정하면 틀린다(계약서 제4조의 4대보험 기준 시급과 같은 원칙).
+  //  · 확인서도 같은 조건으로 그린다 — 조교팀의 3.3% 시급제 계약에 4대보험 기준 시급이 있으면 계약서와 같은
+  //    금액이 실린다.
+  const confirmTerms = {
+    payScheme: paySchemeOfTemplate(args.contract.templateKey) ?? employee.payScheme,
+    incomeType: args.contract.incomeType ?? employee.incomeType,
+    isContractor: args.contract.isContractor ?? employee.isContractor,
+    ratioEmployee: args.contract.ratioEmployee ?? employee.ratioEmployee,
+  };
+  if (bizIncomeConfirmApplies(confirmTerms))
     pledges.push(
       confirmBusinessIncomeHtml({
-        ...one,
+        employee: { ...employee, ...confirmTerms },
+        company,
         insuredHourlyWage: args.contract.insuredHourlyWage ?? null,
         hourlyWage: args.contract.baseWage,
       })

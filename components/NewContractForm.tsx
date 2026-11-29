@@ -22,8 +22,8 @@ import NonCompeteRatioField from "./NonCompeteRatioField";
 import InsuredWageField from "./InsuredWageField";
 import HiddenAllowanceNotice from "./HiddenAllowanceNotice";
 import {
+  defaultsToFreelance,
   insuredWageApplies,
-  insuredWageRequired,
   insuredWageError,
   mealAllowOnIncomeSwitch,
   INSURED_WAGE_REQUIRED_MESSAGE,
@@ -149,13 +149,16 @@ export default function NewContractForm({ emp }: { emp: EmpSnapshot }) {
     (ncApplies && ncRequired && !(Number(f.nonCompetePay) > 0)) ||
     (ncrApplies && ncrRequired && !(ncrFrac && ncrFrac > 0));
 
-  // 4대보험 기준 시급 — 3.3% 로 맺는 시급제 근로계약만. 조교팀은 필수(서버도 같은 함수로 다시 막는다)
+  // 4대보험 기준 시급 — **조교팀**의 3.3% 시급제 근로계약만이고, 대상이면 새 계약마다 필수다
+  // (서버도 같은 함수로 다시 막는다). 다른 부서의 3.3% 계약에는 칸이 나오지 않는다.
   const iwShape = { payScheme: f.payScheme, incomeType: f.incomeType, isContractor: contractorNow };
-  const iwApplies = insuredWageApplies(iwShape);
-  const iwRequired = insuredWageRequired(emp.department, iwShape);
-  const iwMissing = iwRequired && !(Number(f.insuredHourlyWage) > 0);
-  // 3.3% → 4대보험으로 바꾸는 계약 — 지금 계약서에 정해 둔 4대보험 기준 시급을 시급으로 권한다
+  const iwApplies = insuredWageApplies(emp.department, iwShape);
+  const iwMissing = iwApplies && !(Number(f.insuredHourlyWage) > 0);
+  // 3.3% → 4대보험으로 바꾸는 계약 — 지금 계약서에 정해 둔 4대보험 기준 시급을 시급으로 권한다.
+  // **조교팀만** — 다른 부서 계약에 남아 있던 값은 계약서에 찍히지 않으므로 「지금 계약서에 정해져 있다」고
+  // 권하면 틀린 말이 된다(직원 상세도 그런 값은 넘기지 않는다).
   const convertWage =
+    defaultsToFreelance(emp.department) &&
     f.payScheme === "HOURLY" &&
     !contractorNow &&
     f.incomeType === "EMPLOYEE" &&
@@ -447,7 +450,6 @@ export default function NewContractForm({ emp }: { emp: EmpSnapshot }) {
           value={f.insuredHourlyWage}
           onChange={(v) => set("insuredHourlyWage", v)}
           baseWage={f.baseWage}
-          required={iwRequired}
           skip={f.skipInsuredWage}
           onSkip={(v) => set("skipInsuredWage", v)}
         />

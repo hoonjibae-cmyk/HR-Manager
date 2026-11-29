@@ -1,11 +1,13 @@
-// 3.3%(사업소득 원천징수)로 맺는 시급제 근로계약의 「4대보험 기준 시급」 — 누구에게 적는가, 무엇이 저장되는가.
-// 계약서 문구는 lib/insured-wage-docs.test.ts 가 본다.
+// 3.3%(사업소득 원천징수)로 맺는 계약의 위험 방지 장치 — 누구에게 적용하는가, 무엇이 저장되는가.
+//  · 「4대보험 기준 시급」은 **조교팀**의 3.3% 시급제 근로계약에만 적는다.
+//  · 「사업소득세(3.3%) 신청 확인서」는 3.3% 로 진행하는 **근로계약자**에게만 낸다(위탁계약자 제외).
+// 계약서·확인서 문구는 lib/insured-wage-docs.test.ts 가 본다.
 import { describe, it, expect } from "vitest";
 import {
   defaultsToFreelance,
   defaultIncomeType,
   insuredWageApplies,
-  insuredWageRequired,
+  bizIncomeConfirmApplies,
   insuredWageError,
   normalizeInsuredWage,
   resolveInsuredWage,
@@ -14,9 +16,12 @@ import {
   mealAllowOnIncomeSwitch,
   incomeTypeOnDepartmentChange,
   INSURED_WAGE_REQUIRED_MESSAGE,
+  BIZ_INCOME_CONFIRM_CONTRACTOR_MESSAGE,
+  BIZ_INCOME_CONFIRM_NOTE,
 } from "./insured-wage";
 
 const HOURLY_33 = { payScheme: "HOURLY", incomeType: "FREELANCE", isContractor: false };
+const TA = "조교팀";
 
 describe("조교팀은 3.3%(사업소득)가 기본값이다", () => {
   it("부서 이름에 '조교' 가 들면 기본값이 3.3%", () => {
@@ -33,50 +38,76 @@ describe("조교팀은 3.3%(사업소득)가 기본값이다", () => {
   });
 });
 
-describe("4대보험 기준 시급을 적는 계약 — 시급제 근로계약 + 세무구분 3.3%", () => {
-  it("시급제 · 3.3% · 위탁 아님이면 적는다", () => {
-    expect(insuredWageApplies(HOURLY_33)).toBe(true);
+describe("4대보험 기준 시급을 적는 계약 — 조교팀의 시급제 근로계약 + 세무구분 3.3%", () => {
+  it("조교팀 · 시급제 · 3.3% · 위탁 아님이면 적는다", () => {
+    expect(insuredWageApplies(TA, HOURLY_33)).toBe(true);
+    expect(insuredWageApplies("수학 조교팀", HOURLY_33)).toBe(true);
     // 위탁 여부를 안 넘긴 것(null·undefined)은 위탁이 아닌 것으로 본다
-    expect(insuredWageApplies({ payScheme: "HOURLY", incomeType: "FREELANCE" })).toBe(true);
+    expect(insuredWageApplies(TA, { payScheme: "HOURLY", incomeType: "FREELANCE" })).toBe(true);
+  });
+
+  it("조교팀이 아니면 적지 않는다 — 전환 시 시급이 낮아지는 것은 조교팀에만 적용한다", () => {
+    for (const d of ["교육운영팀", "교수부", "경영지원", "", null, undefined])
+      expect(insuredWageApplies(d, HOURLY_33)).toBe(false);
   });
 
   it("4대보험 계약에는 적지 않는다 — 그 계약의 시급이 곧 4대보험 시급이다", () => {
-    expect(insuredWageApplies({ ...HOURLY_33, incomeType: "EMPLOYEE" })).toBe(false);
+    expect(insuredWageApplies(TA, { ...HOURLY_33, incomeType: "EMPLOYEE" })).toBe(false);
   });
 
   it("시급제가 아니면 적지 않는다(월급제·인센티브·완전비율제)", () => {
     for (const payScheme of ["MONTHLY", "INCENTIVE", "RATIO"])
-      expect(insuredWageApplies({ ...HOURLY_33, payScheme })).toBe(false);
+      expect(insuredWageApplies(TA, { ...HOURLY_33, payScheme })).toBe(false);
   });
 
   it("위탁계약(프리랜서)에는 적지 않는다 — 4대보험으로 '진행' 할 근로관계가 아니다", () => {
-    expect(insuredWageApplies({ ...HOURLY_33, isContractor: true })).toBe(false);
+    expect(insuredWageApplies(TA, { ...HOURLY_33, isContractor: true })).toBe(false);
   });
 
   it("세무구분을 모르면(null) 적지 않는다 — 넘겨짚어 3.3% 문구를 넣지 않는다", () => {
-    expect(insuredWageApplies({ payScheme: "HOURLY", incomeType: null })).toBe(false);
+    expect(insuredWageApplies(TA, { payScheme: "HOURLY", incomeType: null })).toBe(false);
+  });
+
+  it("대상인 새 계약은 필수다 — 안내 문구가 무엇을 넣어야 하는지와 빼는 길을 함께 적는다", () => {
+    expect(INSURED_WAGE_REQUIRED_MESSAGE).toContain("조교팀");
+    expect(INSURED_WAGE_REQUIRED_MESSAGE).toContain("4대보험 기준 시급");
+    expect(INSURED_WAGE_REQUIRED_MESSAGE).toContain("적지 않음");
   });
 });
 
-describe("조교팀의 새 계약은 필수", () => {
-  it("조교팀 · 시급제 · 3.3% 면 필수", () => {
-    expect(insuredWageRequired("조교팀", HOURLY_33)).toBe(true);
+describe("사업소득세(3.3%) 신청 확인서를 받는 사람 — 3.3% 로 진행하는 근로계약자", () => {
+  const W = { incomeType: "FREELANCE", isContractor: false, ratioEmployee: false };
+
+  it("3.3% 근로계약자는 급여형태와 무관하게 받는다 — 시급제 조교만이 아니라 일반 직원도", () => {
+    for (const payScheme of ["HOURLY", "MONTHLY", "INCENTIVE"])
+      expect(bizIncomeConfirmApplies({ ...W, payScheme })).toBe(true);
   });
 
-  it("다른 부서는 선택 — 칸은 보이지만 비워도 된다", () => {
-    expect(insuredWageRequired("교육운영팀", HOURLY_33)).toBe(false);
-    expect(insuredWageRequired(null, HOURLY_33)).toBe(false);
+  it("4대보험 계약자는 받지 않는다", () => {
+    expect(bizIncomeConfirmApplies({ ...W, payScheme: "MONTHLY", incomeType: "EMPLOYEE" })).toBe(false);
   });
 
-  it("조교팀이어도 대상이 아닌 계약(4대보험·월급제·위탁)이면 필수가 아니다", () => {
-    expect(insuredWageRequired("조교팀", { ...HOURLY_33, incomeType: "EMPLOYEE" })).toBe(false);
-    expect(insuredWageRequired("조교팀", { ...HOURLY_33, payScheme: "MONTHLY" })).toBe(false);
-    expect(insuredWageRequired("조교팀", { ...HOURLY_33, isContractor: true })).toBe(false);
+  it("위탁계약 강사는 받지 않는다 — 완전비율제(강의위탁)와 위탁 체크가 켜진 계약", () => {
+    expect(bizIncomeConfirmApplies({ ...W, payScheme: "RATIO" })).toBe(false);
+    expect(bizIncomeConfirmApplies({ ...W, payScheme: "RATIO", ratioEmployee: null })).toBe(false);
+    expect(bizIncomeConfirmApplies({ ...W, payScheme: "HOURLY", isContractor: true })).toBe(false);
+    expect(bizIncomeConfirmApplies({ ...W, payScheme: "MONTHLY", isContractor: true })).toBe(false);
   });
 
-  it("안내 문구가 무엇을 넣어야 하는지와 빼는 길을 함께 적는다", () => {
-    expect(INSURED_WAGE_REQUIRED_MESSAGE).toContain("4대보험 기준 시급");
-    expect(INSURED_WAGE_REQUIRED_MESSAGE).toContain("적지 않음");
+  it("세무구분을 모르거나 대상이 없으면 받지 않는다", () => {
+    expect(bizIncomeConfirmApplies({ ...W, payScheme: "HOURLY", incomeType: null })).toBe(false);
+    expect(bizIncomeConfirmApplies(null)).toBe(false);
+    expect(bizIncomeConfirmApplies(undefined)).toBe(false);
+  });
+
+  it("거절 문구가 위탁계약자에게 맞는 서류를 가리킨다", () => {
+    expect(BIZ_INCOME_CONFIRM_CONTRACTOR_MESSAGE).toContain("위탁계약");
+    expect(BIZ_INCOME_CONFIRM_CONTRACTOR_MESSAGE).toContain("개인사업자 지위 확인서");
+  });
+
+  it("화면의 한계 안내는 확인서에 없는 조항(사업주 부담분)을 있는 것처럼 적지 않는다", () => {
+    expect(BIZ_INCOME_CONFIRM_NOTE).toContain("사업주 부담분은 확인서에 적지 않습니다");
+    expect(BIZ_INCOME_CONFIRM_NOTE).toContain("근로자 부담분");
   });
 });
 
@@ -110,35 +141,46 @@ describe("입력 검사 — 화면과 서버가 같은 함수를 쓴다", () => 
 
 describe("저장할 값 정하기 — 신규 계약·조건 수정·직원 등록이 같은 규칙", () => {
   it("대상 계약이면 넣은 값을 저장한다", () => {
-    expect(resolveInsuredWage({ raw: "11000", fallback: null, ...HOURLY_33 })).toEqual({ value: 11000, error: null });
+    expect(resolveInsuredWage({ raw: "11000", fallback: null, ...HOURLY_33, department: TA })).toEqual({ value: 11000, error: null });
   });
 
   it("요청에 없으면(undefined) 기존 값을 잇는다 — 다른 칸만 고친 수정에서 지워지지 않게", () => {
-    expect(resolveInsuredWage({ raw: undefined, fallback: 11000, ...HOURLY_33 })).toEqual({ value: 11000, error: null });
+    expect(resolveInsuredWage({ raw: undefined, fallback: 11000, ...HOURLY_33, department: TA })).toEqual({ value: 11000, error: null });
   });
 
   it("비워 보내면(null·빈 문자열) 지운다", () => {
-    expect(resolveInsuredWage({ raw: null, fallback: 11000, ...HOURLY_33 }).value).toBeNull();
-    expect(resolveInsuredWage({ raw: "", fallback: 11000, ...HOURLY_33 }).value).toBeNull();
+    expect(resolveInsuredWage({ raw: null, fallback: 11000, ...HOURLY_33, department: TA }).value).toBeNull();
+    expect(resolveInsuredWage({ raw: "", fallback: 11000, ...HOURLY_33, department: TA }).value).toBeNull();
   });
 
   it("대상이 아닌 계약으로 바꾸면 남은 값을 지운다 — 4대보험 계약서에 3.3% 문구가 남지 않게", () => {
-    expect(resolveInsuredWage({ raw: 11000, fallback: 11000, ...HOURLY_33, incomeType: "EMPLOYEE" })).toEqual({
+    expect(resolveInsuredWage({ raw: 11000, fallback: 11000, ...HOURLY_33, department: TA, incomeType: "EMPLOYEE" })).toEqual({
       value: null,
       error: null,
     });
-    expect(resolveInsuredWage({ raw: undefined, fallback: 11000, ...HOURLY_33, payScheme: "MONTHLY" }).value).toBeNull();
-    expect(resolveInsuredWage({ raw: undefined, fallback: 11000, ...HOURLY_33, isContractor: true }).value).toBeNull();
+    expect(resolveInsuredWage({ raw: undefined, fallback: 11000, ...HOURLY_33, department: TA, payScheme: "MONTHLY" }).value).toBeNull();
+    expect(resolveInsuredWage({ raw: undefined, fallback: 11000, ...HOURLY_33, department: TA, isContractor: true }).value).toBeNull();
+  });
+
+  it("조교팀이 아니면 넣은 값도 저장하지 않는다 — 다른 부서의 3.3% 시급제 계약에는 이 칸이 없다", () => {
+    for (const department of ["교육운영팀", "", null, undefined]) {
+      expect(resolveInsuredWage({ raw: 11000, fallback: null, ...HOURLY_33, department })).toEqual({
+        value: null,
+        error: null,
+      });
+      // 예전에 넣어 둔 값(칸이 선택이던 때)도 다음 저장에서 지운다 — 화면에 안 보이는 값이 남지 않게
+      expect(resolveInsuredWage({ raw: undefined, fallback: 11000, ...HOURLY_33, department }).value).toBeNull();
+    }
   });
 
   it("잘못된 값이면 저장하지 않고 이유를 돌려준다", () => {
-    const r = resolveInsuredWage({ raw: -1, fallback: 11000, ...HOURLY_33 });
+    const r = resolveInsuredWage({ raw: -1, fallback: 11000, ...HOURLY_33, department: TA });
     expect(r.value).toBeNull();
     expect(r.error).toMatch(/1원 이상/);
   });
 
   it("대상이 아니면 잘못된 값이어도 그냥 지운다(막을 이유가 없다)", () => {
-    expect(resolveInsuredWage({ raw: -1, fallback: null, ...HOURLY_33, incomeType: "EMPLOYEE" })).toEqual({
+    expect(resolveInsuredWage({ raw: -1, fallback: null, ...HOURLY_33, department: TA, incomeType: "EMPLOYEE" })).toEqual({
       value: null,
       error: null,
     });

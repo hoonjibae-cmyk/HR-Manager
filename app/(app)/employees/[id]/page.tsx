@@ -35,7 +35,7 @@ import UnpaidLeaveCard from "@/components/UnpaidLeaveCard";
 import { spanDays, leaveKindOf, leavePayBasisOf } from "@/lib/unpaid-leave";
 import { leaveWageBasis } from "@/lib/payroll";
 import { unpaidImpactsOfEmployee } from "@/lib/unpaid-leave-service";
-import { insuredWageApplies, insuredWageRequired, BIZ_INCOME_CONFIRM_NOTE } from "@/lib/insured-wage";
+import { insuredWageApplies, bizIncomeConfirmApplies, BIZ_INCOME_CONFIRM_NOTE } from "@/lib/insured-wage";
 
 export const dynamic = "force-dynamic";
 
@@ -158,12 +158,13 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
   });
   // 비율제 근로계약(4대보험 근로자) — 같은 '완전비율제' 라도 위탁과 서식·공제·연차가 다르다
   const ratioWorker = isRatioEmployee(terms);
-  // 3.3%(사업소득) 계약자 — 「사업소득세 신청 확인서」를 발급하는 대상. 보수 카드와 같은 계약으로 본다
-  const freelance = terms.incomeType === "FREELANCE";
-  // 3.3% 로 맺은 시급제 근로계약 — 계약서 제4조에 4대보험 기준 시급을 함께 적는 계약(lib/insured-wage.ts)
-  const insuredApplies = insuredWageApplies(terms);
+  // 3.3%(사업소득)로 진행하는 **근로계약자** — 「사업소득세 신청 확인서」를 발급하는 대상(위탁계약 강사는 받지
+  // 않는다). 보수 카드와 같은 계약으로 본다. 서버(genBizIncomeConfirm)도 같은 함수로 다시 막는다.
+  const bizConfirm = bizIncomeConfirmApplies(terms);
+  // **조교팀**의 3.3% 시급제 근로계약 — 계약서 제4조에 4대보험 기준 시급을 함께 적는 계약(lib/insured-wage.ts)
+  const insuredApplies = insuredWageApplies(emp.department, terms);
   // 계약 중 재확인 확인서를 마지막으로 뽑은 날 — 누구에게 받았는지 헤아릴 때 쓴다(서명본은 인사서류함에 올린다)
-  const lastReconfirm = freelance
+  const lastReconfirm = bizConfirm
     ? await prisma.document.findFirst({
         where: { employeeId: id, type: "CONFIRM_BIZ_INCOME_RE" },
         orderBy: { createdAt: "desc" },
@@ -195,7 +196,7 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
       (gov?.id === c.id || c.startDate > now) &&
       c.files.length === 0 &&
       !c.insuredHourlyWage &&
-      insuredWageRequired(emp.department, {
+      insuredWageApplies(emp.department, {
         payScheme: paySchemeOf(c.templateKey),
         incomeType: c.incomeType ?? emp.incomeType,
         isContractor: c.isContractor,
@@ -536,8 +537,9 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
                   isContractor: emp.isContractor,
                   ratioEmployee: emp.ratioEmployee,
                   ratioWageCap: emp.ratioWageCap ?? null,
-                  // 카드에 거울이 없는 계약 전용 값 — 지금 계약에서 읽어 넘긴다(갱신 계약에 이어 적는다)
-                  insuredHourlyWage: shown?.insuredHourlyWage ?? null,
+                  // 카드에 거울이 없는 계약 전용 값 — 지금 계약에서 읽어 넘긴다(갱신 계약에 이어 적는다).
+                  // 지금 계약이 그 문구를 적는 계약(조교팀 · 시급제 · 3.3%)일 때만 — 아니면 계약서에 없는 값이다
+                  insuredHourlyWage: insuredApplies ? shown?.insuredHourlyWage ?? null : null,
                   department: emp.department,
                   schedule: emp.schedule,
                   position: emp.position,
@@ -630,7 +632,13 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
                         {c.fixedNightHours ? ` 야간 ${c.fixedNightHours}h` : ""}
                       </span>
                     )}
-                    {(c.insuredHourlyWage ?? 0) > 0 && ` · 4대보험 기준 시급 ${wonUnit(c.insuredHourlyWage ?? 0)}`}
+                    {(c.insuredHourlyWage ?? 0) > 0 &&
+                      insuredWageApplies(emp.department, {
+                        payScheme: paySchemeOf(c.templateKey),
+                        incomeType: c.incomeType ?? emp.incomeType,
+                        isContractor: c.isContractor,
+                      }) &&
+                      ` · 4대보험 기준 시급 ${wonUnit(c.insuredHourlyWage ?? 0)}`}
                     {(c.nonCompetePay ?? 0) > 0 && ` · 경업금지 보상금 ${wonUnit(c.nonCompetePay ?? 0)}`}
                     {(c.nonCompeteRatio ?? 0) > 0 && ` · 경업금지 보상금 매출의 ${ratioPctLabel(c.nonCompeteRatio ?? 0)}`}
                   </div>
@@ -777,14 +785,15 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
             />
           )}
 
-          {/* 사업소득세(3.3%) 신청 확인서 — 3.3% 계약자에게만. 서버(genBizIncomeConfirm)도 같은 판정으로 다시 막는다.
-              이미 3.3% 로 진행 중인 직원에게 계약 중간에 다시 받는 「계약 중 재확인」이 주 용도다. */}
-          {freelance && (
+          {/* 사업소득세(3.3%) 신청 확인서 — 3.3% 로 진행하는 근로계약자에게만(위탁계약 강사 제외). 서버
+              (genBizIncomeConfirm)도 같은 판정으로 다시 막는다. 이미 3.3% 로 진행 중인 직원(시급제 조교만이 아니라
+              일반 직원도)에게 계약 중간에 다시 받는 「계약 중 재확인」이 주 용도다. */}
+          {bizConfirm && (
             <div className="card p-5">
               <h2 className="font-bold text-slate-800 mb-1">3.3% 계약 확인서</h2>
               <p className="text-xs text-slate-500 mb-3 leading-relaxed break-keep">
                 사업소득세(3.3%) 원천징수가 <b>본인의 자의적인 요청</b>임을 계약 중간에 다시 확인받는 서류입니다. 4대보험
-                전환 시의 보험료와 행정상 비용(가산세·과태료·세무 수수료)의 부담도 함께 적습니다.
+                전환 시의 보험료(근로자 부담분)와 행정상 비용(가산세·과태료·세무 수수료)의 부담도 함께 적습니다.
               </p>
               <div className="flex flex-col gap-2">
                 <DocButton
@@ -814,12 +823,6 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
                   {terms.insuredHourlyWage
                     ? `확인서에 4대보험 기준 시급 ${wonUnit(terms.insuredHourlyWage)}(현재 3.3% 기준 ${wonUnit(terms.baseWage)})이 함께 적힙니다.`
                     : "지금 계약에 4대보험 기준 시급이 없어 확인서에 시급 문장이 빠집니다 — 함께 받으려면 계약 이력의 조건 수정에서 금액을 넣으세요(다시 뽑는 계약서에도 그 문구가 찍힙니다)."}
-                </p>
-              )}
-              {isContractorContract(terms) && (
-                <p className="text-[11px] text-amber-700 mt-1 leading-relaxed break-keep">
-                  위탁계약자에게는 당사자를 「수탁자」로 적습니다. 다만 위탁계약자에게 「4대보험 대신 3.3% 를 요청했다」는
-                  확인을 받는 것은 4대보험 대상(근로자)임을 전제하는 말로 읽힐 수 있습니다 — 꼭 필요할 때만 쓰세요.
                 </p>
               )}
               <p className="text-[11px] text-slate-400 mt-2 leading-relaxed break-keep">{BIZ_INCOME_CONFIRM_NOTE}</p>

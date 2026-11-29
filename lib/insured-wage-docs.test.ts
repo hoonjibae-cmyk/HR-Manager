@@ -3,7 +3,9 @@
 //
 // 서류가 잘못 나가면 사람이 서명한 뒤에야 드러난다. 특히
 //  · 값이 없는 계약서는 **예전과 한 글자도 달라지면 안 되고**(서명본과 같아야 한다),
-//  · 4대보험 계약·위탁계약에는 3.3% 문구가 **새어 들어가면 안 된다**.
+//  · 4대보험 계약·위탁계약·**다른 부서의 계약**에는 3.3% 문구가 **새어 들어가면 안 된다**
+//    (4대보험 기준 시급은 조교팀 전용이다),
+//  · 확인서는 **사업주 부담분을 본인이 낸다고 적지 않고**, 위탁계약 강사에게는 나가지 않는다.
 import { describe, it, expect } from "vitest";
 import {
   contractHtml,
@@ -152,6 +154,15 @@ describe("근로계약서(시급제) 제4조 — 4대보험 기준 시급", () =
     );
   });
 
+  it("조교팀이 아니면 값이 남아 있어도 적지 않는다 — 전환 시 시급이 낮아지는 것은 조교팀에만 적용한다", () => {
+    for (const department of ["교육운영팀", "교수부", ""]) {
+      const withValue = contract({ department }, { insuredHourlyWage: 11_000 });
+      expect(withValue).toBe(contract({ department }, {}));
+      expect(withValue).not.toContain("3.3% 기준 시급");
+      expect(withValue).not.toContain("4대보험 기준 시급");
+    }
+  });
+
   it("월급제 근로계약서에는 적지 않는다", () => {
     const m = contract(
       { payScheme: "MONTHLY", baseWage: 3_000_000 },
@@ -189,15 +200,35 @@ describe("사업소득세(3.3%) 신청 확인서 — 입사 시", () => {
     expect(t).toContain('모두 "을"(본인)의 부담으로 한다');
   });
 
-  it("보험료는 근로자 부담분과 사업주 부담분을 서로 다른 문단에 적는다 — 한쪽이 효력이 없어도 다른 쪽이 남게", () => {
+  it("보험료는 근로자 부담분만 적는다 — 사업주 부담분을 본인이 낸다는 문구는 없다", () => {
+    const t = doc();
+    // (굵은 글씨 태그가 걷히며 '근로자 부담분' 뒤에 공백이 생긴다 — 두 토막으로 본다)
+    expect(t).toContain("그에 따라 납부하여야 하는 4대보험료 중 근로자 부담분");
+    expect(t).toContain("(국민연금·건강보험·장기요양보험·고용보험의 본인 부담분)은 소급분을 포함하여 전액 본인이 부담하며");
+    expect(t).toContain("본인의 급여에서 공제하는 방법으로 정산한다");
+    // 「(사업주 부담분 포함)」만 지우고 「4대보험료 일체」를 남기면 여전히 사업주 몫까지 가리킨다 — 둘 다 없어야 한다
+    expect(t).not.toContain("사업주 부담분");
+    expect(t).not.toContain("사업주");
+    expect(t).not.toContain("4대보험료 일체");
+  });
+
+  it("불이익이 생기면 본인이 책임진다는 문장은 그대로 둔다 — 받아 오던 문구", () => {
+    expect(doc()).toContain("만일 향후 갑에 자의 또는 타의에 의한 불이익이 발생하는 경우 모든 책임을 본인이 부담한다");
+  });
+
+  it("보험료·행정비용·일반 책임을 서로 다른 항에 적는다 — 한 조항이 효력이 없어도 다른 조항이 남게", () => {
     const html = confirmBusinessIncomeHtml({ employee: emp(), company, date: PRINTED });
-    const subs = [...html.matchAll(/<p class="sub-item">([\s\S]*?)<\/p>/g)].map((m) => text(m[1]));
-    expect(subs).toHaveLength(2);
-    expect(subs[0]).toContain("가. 근로자 부담분");
-    expect(subs[0]).toContain("전액 본인이 부담하며");
-    expect(subs[0]).not.toContain("사업주 부담분");
-    expect(subs[1]).toContain("나. ");
-    expect(subs[1]).toContain("4대보험료 일체(사업주 부담분 포함)를 본인이 납부한다");
+    const items = [...html.matchAll(/<p class="list-num">([\s\S]*?)<\/p>/g)].map((m) => text(m[1]));
+    const idx = (needle: string) => items.findIndex((x) => x.includes(needle));
+    const premium = idx("4대보험료 중 근로자 부담분");
+    const admin = idx("각종 행정상 비용");
+    const general = idx("모든 책임을 본인이 부담한다");
+    expect(premium).toBeGreaterThan(-1);
+    expect(admin).toBeGreaterThan(-1);
+    expect(general).toBeGreaterThan(-1);
+    expect(new Set([premium, admin, general]).size).toBe(3);
+    // 가./나. 로 나누던 하위 문단은 없어졌다
+    expect(html).not.toContain('class="sub-item"');
   });
 
   it("일부 조항이 효력이 없어도 나머지는 남는다는 조항을 둔다", () => {
@@ -224,11 +255,27 @@ describe("사업소득세(3.3%) 신청 확인서 — 입사 시", () => {
     expect(t).not.toContain("3.3% 기준 시급");
   });
 
+  it("조교팀이 아니면 값이 넘어와도 시급 문장을 적지 않는다 — 일반 직원에게는 전환 시 급여를 정해 두지 않는다", () => {
+    const others: Partial<DocEmployee>[] = [
+      { department: "교육운영팀" }, // 시급제 · 3.3% 지만 조교팀이 아니다
+      { department: "교육운영팀", payScheme: "MONTHLY", baseWage: 2_500_000 }, // 3.3% 를 적용 중인 월급제 직원
+      { payScheme: "MONTHLY", baseWage: 2_500_000 }, // 조교팀이어도 시급제가 아니면 '시급' 이 없다
+    ];
+    for (const over of others) {
+      const t = doc({ employee: emp(over), insuredHourlyWage: 11_000, hourlyWage: 12_000 });
+      expect(t).not.toContain("4대보험 기준 시급");
+      expect(t).not.toContain("3.3% 기준 시급");
+      // 나머지 조항은 그대로 나간다
+      expect(t).toContain("4대보험 가입(전환)을 갑에게 요청할 수 있음");
+      expect(t).toContain("4대보험료 중 근로자 부담분");
+    }
+  });
+
   it("조항 번호가 1부터 빠짐없이 이어진다", () => {
     const html = confirmBusinessIncomeHtml({ employee: emp(), company, date: PRINTED });
     const nums = [...html.matchAll(/<p class="list-num">(\d+)\. /g)].map((m) => Number(m[1]));
     expect(nums).toEqual(nums.map((_, i) => i + 1));
-    expect(nums.length).toBeGreaterThanOrEqual(6);
+    expect(nums).toHaveLength(7);
   });
 
   it("주민등록번호는 가려서 적는다", () => {
@@ -265,74 +312,52 @@ describe("사업소득세(3.3%) 신청 확인서 — 계약 중 재확인", () =
     expect(t).toContain("현재의 방식을 유지할 것을 선택한다");
   });
 
-  it("입사 시 확인서와 같은 부담 조항이 모두 들어간다", () => {
+  it("입사 시 확인서와 같은 부담 조항이 모두 들어간다 — 사업주 부담분 문구는 없다", () => {
     const t = doc();
-    expect(t).toContain("가. 근로자 부담분");
-    expect(t).toContain("4대보험료 일체(사업주 부담분 포함)를 본인이 납부한다");
+    expect(t).toContain("4대보험료 중 근로자 부담분");
+    expect(t).toContain("만일 향후 갑에 자의 또는 타의에 의한 불이익이 발생하는 경우 모든 책임을 본인이 부담한다");
+    expect(t).not.toContain("사업주");
+    expect(t).not.toContain("4대보험료 일체");
     expect(t).toContain("수정신고에 따른 가산세");
     expect(t).toContain('모두 "을"(본인)의 부담으로 한다');
     expect(t).toContain("나머지 조항의 효력에는 영향을 미치지 아니한다");
     expect(t).toContain("행정적, 민·형사상 이의 제기를 일체 하지 아니하며");
   });
 
-  it("4대보험 기준 시급이 있으면 함께 적는다 — 옛 계약서에 그 문구가 없는 재직자는 이 확인서가 그 합의다", () => {
+  it("조교팀은 4대보험 기준 시급이 있으면 함께 적는다 — 옛 계약서에 그 문구가 없는 재직자는 이 확인서가 그 합의다", () => {
     const t = doc({ insuredHourlyWage: 11_000, hourlyWage: 12_000 });
     expect(t).toContain("4대보험 기준 시급 11,000원");
     expect(t).toContain("현재 시급 12,000원은 3.3% 기준 시급이다");
     expect(doc()).not.toContain("4대보험 기준 시급");
   });
 
+  it("3.3% 를 적용 중인 일반 직원의 재확인서에는 전환 시 급여를 적지 않는다", () => {
+    // 재확인서는 시급제 조교만이 아니라 3.3% 를 적용 중인 일반 직원에게도 받는다 — 그쪽에는 낮아지는 시급이 없다
+    const staff = emp({ department: "교육운영팀", position: "사원", payScheme: "MONTHLY", baseWage: 2_500_000 });
+    const t = doc({ employee: staff, insuredHourlyWage: 11_000, hourlyWage: 12_000 });
+    expect(t).toContain("(사업소득세 신청 — 계약 중 재확인)");
+    expect(t).not.toContain("4대보험 기준 시급");
+    expect(t).not.toContain("3.3% 기준 시급");
+    expect(t).not.toContain("시급");
+    // 전환할 수 있음을 알고도 지금 방식을 고른다는 문장은 시급 문장 없이 끝난다
+    expect(t).toContain("현재의 방식을 유지할 것을 선택한다. 4. 본인은");
+  });
+
   it("조항 번호가 1부터 빠짐없이 이어진다", () => {
     const html = confirmBusinessIncomeHtml({ employee: emp(), company, date: PRINTED, variant: "RECONFIRM" });
     const nums = [...html.matchAll(/<p class="list-num">(\d+)\. /g)].map((m) => Number(m[1]));
     expect(nums).toEqual(nums.map((_, i) => i + 1));
+    expect(nums).toHaveLength(9);
   });
 });
 
-describe("위탁계약자에게 나가는 확인서 — '근로자' 로 적지 않는다", () => {
-  const contractor = emp({ payScheme: "RATIO", isContractor: true, department: "교수부", baseWage: 0 });
-  const both = (["INITIAL", "RECONFIRM"] as const).map((variant) =>
-    text(
-      confirmBusinessIncomeHtml({
-        employee: contractor,
-        company,
-        date: PRINTED,
-        variant,
-        insuredHourlyWage: 11_000,
-        hourlyWage: 12_000,
-      })
-    )
-  );
-
-  it("당사자를 '근로자' 가 아니라 '수탁자' 로, 관계를 '위탁계약관계' 로 적는다", () => {
-    for (const t of both) {
-      expect(t).toContain('수탁자 가상조교 (이하 "을")');
-      expect(t).not.toContain("근로자 가상조교");
-      expect(t).toContain("위탁계약관계 중 또는 계약 종료 후에도");
-      expect(t).not.toContain("근로계약관계");
-    }
-  });
-
-  it("'근로자 부담분' 대신 '본인 부담분', '급여' 대신 '지급액' 으로 적는다", () => {
-    for (const t of both) {
-      expect(t).toContain("가. 본인 부담분");
-      expect(t).not.toContain("근로자 부담분");
-      expect(t).toContain("본인의 지급액에서 공제하는 방법");
-    }
-  });
-
-  it("4대보험 기준 시급은 값이 넘어와도 적지 않는다 — 위탁에는 그 시급이 없다", () => {
-    for (const t of both) expect(t).not.toContain("4대보험 기준 시급");
-  });
-});
-
-describe("신규입사 패키지 — 확인서에 그 계약의 4대보험 기준 시급이 실린다", () => {
+describe("신규입사 패키지 — 누가 확인서를 받고, 무엇이 실리는가", () => {
   const POLICY = { docPledgeServiceII: false, docPromotion: false, docHealth: false, docNonCompete: false };
   const pkg = (c: Partial<DocContract>, e: Partial<DocEmployee> = {}) =>
     newHirePackageBodies({ employee: emp(e), contract: ct(c), company, deptPolicy: POLICY });
   const confirm = (bodies: string[]) => bodies.find((b) => b.includes("(사업소득세 신청)"));
 
-  it("3.3% 시급제 계약에 값이 있으면 계약서와 확인서가 같은 금액을 적는다", () => {
+  it("조교팀의 3.3% 시급제 계약에 값이 있으면 계약서와 확인서가 같은 금액을 적는다", () => {
     const bodies = pkg({ insuredHourlyWage: 11_000 });
     expect(text(bodies[0])).toContain("11,000원");
     const c = text(confirm(bodies)!);
@@ -347,7 +372,48 @@ describe("신규입사 패키지 — 확인서에 그 계약의 4대보험 기�
     expect(text(confirm(pkg({}))!)).not.toContain("4대보험 기준 시급");
   });
 
+  it("조교팀이 아닌 3.3% 직원은 확인서는 받되 시급 문장은 없다 — 계약서에도 그 문구가 없다", () => {
+    const bodies = pkg({ insuredHourlyWage: 11_000 }, { department: "교육운영팀" });
+    expect(text(bodies[0])).not.toContain("4대보험 기준 시급");
+    const c = text(confirm(bodies)!);
+    expect(c).toContain("사업소득세(3.3%)를 원천징수 하여 줄 것을 갑에게 요청하였음을 확인한다");
+    expect(c).not.toContain("4대보험 기준 시급");
+  });
+
+  it("3.3% 를 적용하는 월급제 직원도 확인서를 받는다", () => {
+    const bodies = pkg(
+      { templateKey: "MONTHLY", baseWage: 2_500_000 },
+      { department: "교육운영팀", payScheme: "MONTHLY", baseWage: 2_500_000 }
+    );
+    expect(confirm(bodies)).toBeDefined();
+  });
+
   it("4대보험 직원에게는 확인서가 나가지 않는다(예전 그대로)", () => {
     expect(confirm(pkg({ incomeType: "EMPLOYEE", insuredHourlyWage: 11_000 }, { incomeType: "EMPLOYEE" }))).toBeUndefined();
+  });
+
+  it("위탁계약 강사에게는 확인서가 나가지 않는다 — 강의위탁(완전비율제)", () => {
+    const bodies = pkg(
+      { templateKey: "RATIO", baseWage: 0, ratioPercent: 0.4, isContractor: true },
+      { department: "교수부", position: "강사", payScheme: "RATIO", baseWage: 0, isContractor: true }
+    );
+    expect(confirm(bodies)).toBeUndefined();
+    // 위탁계약자의 서류는 그대로 나간다
+    expect(bodies.some((b) => b.includes("개인사업자 지위 확인서"))).toBe(true);
+  });
+
+  it("시급제라도 위탁계약이면 확인서가 나가지 않는다", () => {
+    const bodies = pkg({ isContractor: true, insuredHourlyWage: 11_000 }, { isContractor: true });
+    expect(confirm(bodies)).toBeUndefined();
+    expect(bodies.some((b) => b.includes("개인사업자 지위 확인서"))).toBe(true);
+  });
+
+  it("그 계약의 조건이 진실이다 — 카드는 4대보험(오늘의 거울)이어도 이 계약이 3.3% 면 확인서가 나간다", () => {
+    expect(confirm(pkg({ incomeType: "FREELANCE" }, { incomeType: "EMPLOYEE" }))).toBeDefined();
+    // 거꾸로 — 카드가 3.3% 여도 이 계약이 4대보험이면 나가지 않는다
+    expect(confirm(pkg({ incomeType: "EMPLOYEE" }, { incomeType: "FREELANCE" }))).toBeUndefined();
+    // 계약에 세무구분이 없는 옛 계약은 카드로 본다
+    expect(confirm(pkg({ incomeType: null }, { incomeType: "FREELANCE" }))).toBeDefined();
+    expect(confirm(pkg({ incomeType: null }, { incomeType: "EMPLOYEE" }))).toBeUndefined();
   });
 });

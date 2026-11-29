@@ -20,7 +20,13 @@ import { bizPayerMissingMessage } from "./ratio-employee";
 import { MAKEUP_CATEGORY_LABEL, isContractorContract } from "./constants";
 import { incentiveRosterFor, rosterToStudents } from "./payroll-service";
 import { employeesWithMonthTerms, displayContract, withContractTerms } from "./contracts";
-import { BIZ_INCOME_CONFIRM_LABEL, type BizIncomeConfirmVariant } from "./insured-wage";
+import {
+  BIZ_INCOME_CONFIRM_LABEL,
+  BIZ_INCOME_CONFIRM_CONTRACTOR_MESSAGE,
+  bizIncomeConfirmApplies,
+  insuredWageApplies,
+  type BizIncomeConfirmVariant,
+} from "./insured-wage";
 import { carryoverFor } from "./leave-payout-service";
 import { writeFile, mkdir } from "fs/promises";
 import { join } from "path";
@@ -302,8 +308,9 @@ export async function genCertificate(
  *  · `RECONFIRM`(기본) — **계약 중 재확인**. 이미 3.3% 로 진행 중인 직원에게 다시 받는다.
  *  · `INITIAL` — 신규입사 패키지에 든 것과 같은 입사 시 양식(그 한 장만 다시 뽑을 때).
  *
- * **3.3%(사업소득) 계약자에게만 발급한다** — 4대보험 직원에게 나가면 사실과 다른 확인서가 된다.
- * 세무구분·시급·4대보험 기준 시급은 **직원 화면의 보수 카드와 같은 계약**(지배 계약, 입사 전이면 가장 먼저
+ * **3.3%(사업소득)로 진행하는 근로계약자에게만 발급한다**(`bizIncomeConfirmApplies`) — 4대보험 직원에게 나가면
+ * 사실과 다른 확인서가 되고, 위탁계약 강사에게 나가면 그 사람이 4대보험 대상(근로자)이었다고 적는 셈이 된다.
+ * 세무구분·위탁 여부·시급·4대보험 기준 시급은 **직원 화면의 보수 카드와 같은 계약**(지배 계약, 입사 전이면 가장 먼저
  * 시작할 계약 — `displayContract`)에서 읽는다. 카드는 '오늘' 의 거울이라 입사 전에는 계약을 따라가지 않는다.
  */
 export async function genBizIncomeConfirm(employeeId: number, variant: BizIncomeConfirmVariant = "RECONFIRM") {
@@ -321,8 +328,13 @@ export async function genBizIncomeConfirm(employeeId: number, variant: BizIncome
     throw new Error(
       `${emp.name}님은 사업소득(3.3%) 계약이 아닙니다 — 이 확인서는 사업소득세(3.3%)를 원천징수하는 계약자에게만 발급합니다.`
     );
+  // 위탁계약 강사는 받지 않는다(v1.67.1) — 화면도 버튼을 내지 않지만 주소만 불러도 나가지 않게 다시 막는다.
+  // 화면과 **같은 함수**다(bizIncomeConfirmApplies).
+  if (!bizIncomeConfirmApplies(cur)) throw new Error(BIZ_INCOME_CONFIRM_CONTRACTOR_MESSAGE);
   const company = await getCompany();
-  const insuredHourlyWage = shown?.insuredHourlyWage ?? null;
+  // 4대보험 기준 시급 — 조교팀의 3.3% 시급제 근로계약에만 실린다(확인서가 같은 판정으로 다시 거른다).
+  // 기록(meta)에는 **실제로 문서에 실린 값**을 남긴다 — 일반 직원의 계약에 남아 있던 값을 적으면 문서와 어긋난다.
+  const insuredHourlyWage = insuredWageApplies(cur.department, cur) ? shown?.insuredHourlyWage ?? null : null;
   const html = confirmBusinessIncomeHtml({
     employee: empToDoc(cur),
     company,

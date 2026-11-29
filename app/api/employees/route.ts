@@ -10,7 +10,7 @@ import { bizIncomeAccountError } from "@/lib/bank-account";
 import {
   defaultIncomeType,
   resolveInsuredWage,
-  insuredWageRequired,
+  insuredWageApplies,
   INSURED_WAGE_REQUIRED_MESSAGE,
 } from "@/lib/insured-wage";
 import {
@@ -154,14 +154,19 @@ export async function POST(req: Request) {
   data.nonCompetePay = nc.value;
   data.nonCompeteRatio = ncr.value;
 
-  // 초기 계약의 4대보험 기준 시급 — 3.3% 시급제 근로계약만. 조교팀은 필수(신규 계약 작성과 같은 규칙).
-  // 카드에는 거울이 없다 — 계약에만 적는다.
+  // 초기 계약의 4대보험 기준 시급 — **조교팀**의 3.3% 시급제 근로계약만이고, 대상이면 필수다(신규 계약 작성과
+  // 같은 규칙). 카드에는 거울이 없다 — 계약에만 적는다.
   const insuredShape = { payScheme: data.payScheme, incomeType: data.incomeType, isContractor: ratio.isContractor };
   const iw = body.createContract
-    ? resolveInsuredWage({ raw: body.insuredHourlyWage ?? null, fallback: null, ...insuredShape })
+    ? resolveInsuredWage({
+        department: data.department,
+        raw: body.insuredHourlyWage ?? null,
+        fallback: null,
+        ...insuredShape,
+      })
     : { value: null, error: null };
   if (iw.error) return NextResponse.json({ error: iw.error }, { status: 400 });
-  const iwMissing = !!body.createContract && insuredWageRequired(data.department, insuredShape) && !iw.value;
+  const iwMissing = !!body.createContract && insuredWageApplies(data.department, insuredShape) && !iw.value;
   const skipInsuredWage = iwMissing && body.skipInsuredWage === true;
   if (iwMissing && !skipInsuredWage)
     return NextResponse.json(
