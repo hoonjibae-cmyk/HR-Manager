@@ -191,9 +191,11 @@ describe("사업소득세(3.3%) 신청 확인서 — 입사 시", () => {
     expect(doc()).toContain('근로자 가상조교 (이하 "을")');
   });
 
-  it("4대보험 전환에 따른 행정상 비용은 모두 을의 부담 — 가산세·과태료·세무 수수료를 적는다", () => {
+  it("4대보험 전환 또는 소급 적용에 따른 행정상 비용은 모두 을의 부담 — 가산세·과태료·세무 수수료를 적는다", () => {
     const t = doc();
-    expect(t).toContain("4대보험 전환(소급 적용을 포함한다)에 따른 각종 행정상 비용");
+    expect(t).toContain("4대보험 전환 또는 소급 적용에 따른 각종 행정상 비용");
+    // 「전환(소급 적용을 포함한다)」는 전환 자체를 소급해서도 할 수 있다는 말로 읽힌다 — 둘을 갈라 적는다
+    expect(t).not.toContain("소급 적용을 포함한다");
     expect(t).toContain("수정신고에 따른 가산세");
     expect(t).toContain("4대보험 납부지연 관련 과태료");
     expect(t).toContain("세무 관련 수수료 등 일체");
@@ -205,7 +207,7 @@ describe("사업소득세(3.3%) 신청 확인서 — 입사 시", () => {
     // (굵은 글씨 태그가 걷히며 '근로자 부담분' 뒤에 공백이 생긴다 — 두 토막으로 본다)
     expect(t).toContain("그에 따라 납부하여야 하는 4대보험료 중 근로자 부담분");
     expect(t).toContain("(국민연금·건강보험·장기요양보험·고용보험의 본인 부담분)은 소급분을 포함하여 전액 본인이 부담하며");
-    expect(t).toContain("본인의 급여에서 공제하는 방법으로 정산한다");
+    expect(t).toContain("본인의 급여에서 공제하는 방법으로 정산할 것을 서약한다.");
     // 「(사업주 부담분 포함)」만 지우고 「4대보험료 일체」를 남기면 여전히 사업주 몫까지 가리킨다 — 둘 다 없어야 한다
     expect(t).not.toContain("사업주 부담분");
     expect(t).not.toContain("사업주");
@@ -237,10 +239,42 @@ describe("사업소득세(3.3%) 신청 확인서 — 입사 시", () => {
     );
   });
 
-  it("설명을 듣고 이해했고 원하면 4대보험 가입(전환)을 요청할 수 있음을 적는다", () => {
+  it("설명을 듣고 이해했고, 전환은 요청한 시점부터이며 지나간 기간은 소급을 요청할 수 없음을 적는다", () => {
     const t = doc();
     expect(t).toContain("갑의 설명을 듣고 이해하였으며");
-    expect(t).toContain("4대보험 가입(전환)을 갑에게 요청할 수 있음");
+    expect(t).toContain("본인이 원하면 앞으로 언제든지 4대보험 가입(전환)을 갑에게 요청할 수 있으나");
+    // (굵은 글씨 태그가 걷히며 그 자리에 공백이 생긴다 — 토막으로 본다)
+    expect(t).toContain("요청한 시점 이후의 기간에 대하여만 적용");
+    expect(t).toContain("이미 지나간 기간에 대하여는 소급 적용을 요청할 수 없음");
+    expect(t).toContain("을 확인한다.");
+    // 「장래에 향하여 … 요청할 수 있음」은 '나중에 소급해서도 된다' 로 읽힐 수 있었다
+    expect(t).not.toContain("장래에 향하여");
+  });
+
+  it("어느 조항도 '본인의 요청으로 소급 적용' 을 말하지 않는다 — 소급은 요청과 무관하게 적용되는 경우로만 적는다", () => {
+    const t = doc();
+    expect(t).toContain(
+      "본인의 요청에 따라 4대보험에 가입(전환)하는 경우 또는 사유를 불문하고 4대보험이 소급하여 적용되는 경우"
+    );
+    expect(t).not.toContain("본인의 요청 또는 그 밖의 사유로");
+  });
+
+  it("보험료 조항은 서약으로 끝맺는다", () => {
+    const html = confirmBusinessIncomeHtml({ employee: emp(), company, date: PRINTED });
+    const items = [...html.matchAll(/<p class="list-num">([\s\S]*?)<\/p>/g)].map((m) => text(m[1]));
+    const premium = items.find((x) => x.includes("4대보험료 중 근로자 부담분"))!;
+    expect(premium.startsWith("4. ")).toBe(true);
+    expect(premium.endsWith("정산할 것을 서약한다.")).toBe(true);
+  });
+
+  it("마지막 조항 — 지키지 않으면 민법에 따라 처리한다", () => {
+    const html = confirmBusinessIncomeHtml({ employee: emp(), company, date: PRINTED });
+    const items = [...html.matchAll(/<p class="list-num">([\s\S]*?)<\/p>/g)].map((m) => text(m[1]));
+    expect(items[items.length - 1]).toBe(
+      "8. 본인이 본 확인서의 내용을 지키지 아니하는 경우에는 「민법」에 따라 처리한다."
+    );
+    // 금액·위약금을 미리 정하지 않는다(근로기준법 제20조 — 위약 예정의 금지)
+    expect(items[items.length - 1]).not.toMatch(/위약금|원을 배상|배상액/);
   });
 
   it("4대보험 기준 시급이 있으면 두 시급을 함께 적는다", () => {
@@ -266,7 +300,7 @@ describe("사업소득세(3.3%) 신청 확인서 — 입사 시", () => {
       expect(t).not.toContain("4대보험 기준 시급");
       expect(t).not.toContain("3.3% 기준 시급");
       // 나머지 조항은 그대로 나간다
-      expect(t).toContain("4대보험 가입(전환)을 갑에게 요청할 수 있음");
+      expect(t).toContain("4대보험 가입(전환)을 갑에게 요청할 수 있으나");
       expect(t).toContain("4대보험료 중 근로자 부담분");
     }
   });
@@ -275,7 +309,7 @@ describe("사업소득세(3.3%) 신청 확인서 — 입사 시", () => {
     const html = confirmBusinessIncomeHtml({ employee: emp(), company, date: PRINTED });
     const nums = [...html.matchAll(/<p class="list-num">(\d+)\. /g)].map((m) => Number(m[1]));
     expect(nums).toEqual(nums.map((_, i) => i + 1));
-    expect(nums).toHaveLength(7);
+    expect(nums).toHaveLength(8);
   });
 
   it("주민등록번호는 가려서 적는다", () => {
@@ -306,10 +340,35 @@ describe("사업소득세(3.3%) 신청 확인서 — 계약 중 재확인", () =
     expect(t).toContain("본인의 자유로운 의사에 따라 서명한다");
   });
 
-  it("전환할 수 있음을 알면서도 지금 방식을 고른다는 것을 적는다", () => {
+  it("전환할 수 있음을 알면서도 지금 방식을 고른다는 것을 적는다 — 전환은 요청한 시점부터, 지나간 기간은 소급 불가", () => {
     const t = doc();
-    expect(t).toContain("4대보험 가입(전환)을 갑에게 요청할 수 있음을 알고 있으며");
-    expect(t).toContain("현재의 방식을 유지할 것을 선택한다");
+    expect(t).toContain("본인이 원하면 앞으로 언제든지 4대보험 가입(전환)을 갑에게 요청할 수 있으나");
+    expect(t).toContain("요청한 시점 이후의 기간에 대하여만 적용");
+    expect(t).toContain("이미 지나간 기간에 대하여는 소급 적용을 요청할 수 없음");
+    expect(t).toContain("을 알고 있으며, 그럼에도 본인의 사정에 따라 현재의 방식을 유지할 것을 선택한다");
+    // 「장래에 향하여 … 요청할 수 있음」은 '나중에 소급해서도 된다' 로 읽힐 수 있었다
+    expect(t).not.toContain("장래에 향하여");
+    expect(t).not.toContain("본인의 요청 또는 그 밖의 사유로");
+    expect(t).not.toContain("소급 적용을 포함한다");
+  });
+
+  it("5항(보험료 — 근로자 부담분)은 서약으로 끝맺는다", () => {
+    const html = confirmBusinessIncomeHtml({ employee: emp(), company, date: PRINTED, variant: "RECONFIRM" });
+    const items = [...html.matchAll(/<p class="list-num">([\s\S]*?)<\/p>/g)].map((m) => text(m[1]));
+    expect(items[4].startsWith("5. 본인의 요청에 따라 4대보험에 가입(전환)하는 경우 또는 사유를 불문하고")).toBe(true);
+    expect(items[4]).toContain("4대보험료 중 근로자 부담분");
+    expect(items[4].endsWith("본인의 급여에서 공제하는 방법으로 정산할 것을 서약한다.")).toBe(true);
+  });
+
+  it("마지막 조항에 '지키지 않으면 민법에 따라 처리한다' 가 들어간다 — 읽고 이해해 자유의사로 서명한다는 말과 함께", () => {
+    const html = confirmBusinessIncomeHtml({ employee: emp(), company, date: PRINTED, variant: "RECONFIRM" });
+    const items = [...html.matchAll(/<p class="list-num">([\s\S]*?)<\/p>/g)].map((m) => text(m[1]));
+    expect(items[items.length - 1]).toBe(
+      "9. 본인이 본 확인서의 내용을 지키지 아니하는 경우에는 「민법」에 따라 처리한다. 본인은 본 확인서의 내용을 충분히 읽고 이해하였으며, 본인의 자유로운 의사에 따라 서명한다."
+    );
+    // 입사 시 확인서와 같은 문장이다
+    const initial = confirmBusinessIncomeHtml({ employee: emp(), company, date: PRINTED });
+    expect(text(initial)).toContain("본인이 본 확인서의 내용을 지키지 아니하는 경우에는 「민법」에 따라 처리한다.");
   });
 
   it("입사 시 확인서와 같은 부담 조항이 모두 들어간다 — 사업주 부담분 문구는 없다", () => {

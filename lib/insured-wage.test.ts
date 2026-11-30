@@ -109,6 +109,12 @@ describe("사업소득세(3.3%) 신청 확인서를 받는 사람 — 3.3% 로 �
     expect(BIZ_INCOME_CONFIRM_NOTE).toContain("사업주 부담분은 확인서에 적지 않습니다");
     expect(BIZ_INCOME_CONFIRM_NOTE).toContain("근로자 부담분");
   });
+
+  it("화면의 한계 안내는 '지나간 기간은 소급을 요청할 수 없다' 가 당사자 사이의 확인일 뿐임을 적는다", () => {
+    // 확인서에 그렇게 적었다고 소급 적용이 법으로 막히는 것이 아니다 — 담당자가 '소급은 불가능하다' 고 설명하지 않게
+    expect(BIZ_INCOME_CONFIRM_NOTE).toContain("소급 적용을 요청할 수 없다");
+    expect(BIZ_INCOME_CONFIRM_NOTE).toContain("막지 못합니다");
+  });
 });
 
 describe("입력 검사 — 화면과 서버가 같은 함수를 쓴다", () => {
