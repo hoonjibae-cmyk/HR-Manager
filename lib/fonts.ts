@@ -23,9 +23,16 @@ const SYMBOL_RANGE =
 const PUNCT_RANGE = "U+3000-303F";
 
 // 체크 표시(☐☑☒✓✔)도 두 서브셋 어디에도 없다 — 방학 연차 신청서의 확인 항목이 서버리스에서
-// 체크 없이 글머리표만 남았다(서명한 확인 항목이 안 보이는 셈이다). DejaVu Sans 에서 이 다섯 자만
-// 뽑아 1KB 보강본으로 덧입힌다(라이선스: assets/fonts/CheckMarks-LICENSE.txt).
-const CHECK_RANGE = "U+2610-2612,U+2713-2714";
+// 체크 없이 글머리표만 남았다(서명한 확인 항목이 안 보이는 셈이다). DejaVu Sans 에서 이 글자들만
+// 뽑아 3KB 보강본으로 덧입힌다(라이선스: assets/fonts/CheckMarks-LICENSE.txt).
+//
+// **화살표(←↑→↓)와 경고 표시(⚠)도 여기서 채운다**(2026-11). NanumGothic 서브셋에는 ↑↓ 만 있고 → 가 없어,
+// 「잔여 0.5일 − 신청 1일 → 신청 후 −0.5일」 같은 식의 화살표가 서버리스에서 빈칸으로 나갔다(초과사용 동의 기록·
+// 명세서 산출 근거·인센티브 별지의 예시가 그랬다 — 로컬은 시스템 글꼴로 대체돼 멀쩡해 보인다).
+// 확인하는 법: @sparticuz/chromium 의 bin/fonts.tar.br(Open Sans 뿐)만 든 FONTCONFIG_FILE 로 뽑아 본다.
+// ↑↓ 도 함께 덧입혀 네 방향이 같은 모양이 되게 한다. 빼기 기호(−, U+2212)는 Open Sans 에 있어 그대로 나온다.
+//   만든 법: pyftsubset DejaVuSans(-Bold).ttf --unicodes=U+2190-2193,U+26A0,U+2610-2612,U+2713-2714 --flavor=woff2
+const CHECK_RANGE = "U+2190-2193,U+26A0,U+2610-2612,U+2713-2714";
 
 /**
  * 바닥글 전용 @font-face — 굵기 하나(400)만.

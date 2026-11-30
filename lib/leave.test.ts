@@ -12,6 +12,7 @@ import {
   businessDaysFrom,
   isLeaveEligible,
   type LeaveTxn,
+  awaitingNote,
 } from "./leave";
 
 const d = (s: string) => new Date(s + "T00:00:00Z");
@@ -672,6 +673,16 @@ describe("summarizeLeave — 시간순으로 한 줄씩 밟은 결과와 같다 
     ].sort((a, b) => a.grant - b.grant);
     let debt = 0;
     let used = 0;
+    // 앞으로 발생할 월 개근분(1년 미만) — 아직 오지 않은 휴가가 그 휴가일까지 발생할 몫을 쓴다(초과사용이 아니다).
+    // 먼저 생기는 발생분은 그때까지 남은 빚부터 맡는다(unmatched — 아직 어느 발생 예정분에도 짝지어지지 않은 빚).
+    const coming =
+      eligible && period.serviceYear === 1
+        ? generateGrants(hire, new Date(period.endExclusive.getTime() - 86400000))
+            .filter((l) => l.grantDate.getTime() > asOf.getTime())
+            .map((l) => ({ grant: l.grantDate.getTime(), left: l.days }))
+        : [];
+    let unmatched = 0;
+    let awaiting = 0;
     const events: { at: number; order: number; run: () => void }[] = [];
     for (const l of lots)
       events.push({
@@ -681,6 +692,17 @@ describe("summarizeLeave — 시간순으로 한 줄씩 밟은 결과와 같다 
           const pay = Math.min(debt, l.left);
           l.left -= pay;
           debt -= pay;
+          unmatched = Math.max(0, unmatched - pay);
+        },
+      });
+    for (const f of coming)
+      events.push({
+        at: f.grant,
+        order: 0,
+        run: () => {
+          const claim = Math.min(unmatched, f.left);
+          f.left -= claim;
+          unmatched -= claim;
         },
       });
     for (const t of txns) {
@@ -693,6 +715,17 @@ describe("summarizeLeave — 시간순으로 한 줄씩 밟은 결과와 같다 
         run: () => {
           let need = Math.abs(t.days);
           used += need;
+          // 아직 오지 않은 휴가는 그 휴가일까지 발생할 몫이 먼저 덮는다
+          if (at > asOf.getTime())
+            for (const f of coming) {
+              if (need <= 0) break;
+              if (f.grant > at || f.left <= 0) continue;
+              const take = Math.min(f.left, need);
+              f.left -= take;
+              need -= take;
+              awaiting += take;
+              used -= take; // 아직 쓴 것으로 세지 않는다
+            }
           for (const l of lots) {
             if (need <= 0) break;
             if (l.grant > at || l.expiry <= at || l.left <= 0) continue;
@@ -701,6 +734,7 @@ describe("summarizeLeave — 시간순으로 한 줄씩 밟은 결과와 같다 
             need -= take;
           }
           debt += need;
+          unmatched += need;
         },
       });
     }
@@ -712,6 +746,7 @@ describe("summarizeLeave — 시간순으로 한 줄씩 밟은 결과와 같다 
       expired: lots.filter((l) => l.expiry <= asOf.getTime()).reduce((a, l) => a + l.left, 0),
       used,
       debt,
+      awaiting,
     };
   }
 
@@ -757,6 +792,7 @@ describe("summarizeLeave — 시간순으로 한 줄씩 밟은 결과와 같다 
       const ref = simulate(c.hire, c.asOf, c.txns, c.eligible);
       const at = `#${n} 입사 ${c.hire.toISOString().slice(0, 10)} 기준 ${c.asOf.toISOString().slice(0, 10)}`;
       expect(s.remaining, at).toBe(ref.remaining);
+      expect(s.awaitingUsed, at).toBe(ref.awaiting);
       expect(s.expired, at).toBe(ref.expired);
       expect(s.used, at).toBe(ref.used);
       expect(s.overdrawn, at).toBe(ref.debt);
@@ -793,5 +829,101 @@ describe("summarizeLeave — 시간순으로 한 줄씩 밟은 결과와 같다 
       // 못 갚고 있던 초과사용은 늘지 않는다 (새 발생분이 갚을 뿐이다)
       expect(b.overdrawn, `#${n}`).toBeLessThanOrEqual(a.overdrawn);
     }
+  });
+});
+
+describe("아직 오지 않은 휴가 — 휴가일 전에 발생할 월 개근분이 덮는다 (초과사용이 아니다)", () => {
+  // 2026-11 실제로 겪은 것(날짜를 옮긴 가상 직원): 잔여 0.5일 · 12/23 에 1일 발생 · 12/24 휴가 1일.
+  // 미리 승인해 두면 지금 잔여가 −0.5(초과사용 0.5)로 보였다 — 휴가일에는 그 연차가 이미 생겨 있는데도.
+  const hire = d("2026-07-23"); // 8/23·9/23·10/23·11/23 발생 · 다음은 12/23·1/23 …
+  const past: LeaveTxn[] = [
+    { date: d("2026-09-01"), days: -1, type: "USE" },
+    { date: d("2026-10-01"), days: -1, type: "USE" },
+    { date: d("2026-11-02"), days: -1, type: "USE" },
+    { date: d("2026-11-10"), days: -0.5, type: "USE" },
+  ];
+  const now = d("2026-11-30");
+  const use = (date: string, days = 1): LeaveTxn => ({ date: d(date), days: -days, type: "USE" });
+
+  it("발생일 다음 날의 휴가를 미리 승인해도 잔여가 그대로다 — 그 1일은 12/23 발생분이 덮는다", () => {
+    const before = summarizeLeave(hire, now, past);
+    expect(before.remaining).toBe(0.5);
+    const s = summarizeLeave(hire, now, [...past, use("2026-12-24")]);
+    expect(s.remaining).toBe(0.5); // 지금의 0.5일은 그 전에 써도 초과가 아니다
+    expect(s.overdrawn).toBe(0);
+    expect(s.awaitingUsed).toBe(1);
+    expect(s.period.used).toBe(3.5); // 아직 쓴 것으로 세지 않는다
+    expect(s.period.granted - s.period.used).toBe(s.remaining);
+    // 판정이 출발하는 값(승인된 휴가를 모두 뺀 값)은 예전과 같다 — 0.5 − 1
+    expect(s.remaining - s.awaitingUsed).toBe(-0.5);
+  });
+
+  it("발생 예정분으로 다 덮이지 않는 몫은 지금 가진 연차에서 빠진다 — 12/24 에 1.5일이면 1일은 발생분, 0.5일은 지금 연차", () => {
+    const s = summarizeLeave(hire, now, [...past, use("2026-12-24", 1.5)]);
+    expect(s.awaitingUsed).toBe(1);
+    expect(s.remaining).toBe(0);
+    expect(s.overdrawn).toBe(0);
+    expect(s.period.used).toBe(4);
+  });
+
+  it("그 발생일이 지나면 새 연차에서 정상 차감되고, 미뤄 둔 일수는 0 이 된다 — 잔여는 그 전과 같다(출렁이지 않는다)", () => {
+    for (const day of ["2026-12-22", "2026-12-23", "2026-12-24", "2027-01-10"]) {
+      const s = summarizeLeave(hire, d(day), [...past, use("2026-12-24")]);
+      expect(s.remaining, day).toBe(day < "2027-01-23" ? 0.5 : 1.5);
+      expect(s.awaitingUsed, day).toBe(day < "2026-12-23" ? 1 : 0);
+      expect(s.overdrawn, day).toBe(0);
+    }
+  });
+
+  it("발생일 전날의 휴가는 덮이지 않는다 — 그날 가진 것은 0.5일뿐이라 0.5일이 초과사용이다", () => {
+    const s = summarizeLeave(hire, now, [...past, use("2026-12-22")]);
+    expect(s.remaining).toBe(-0.5);
+    expect(s.overdrawn).toBe(0.5);
+    expect(s.awaitingUsed).toBe(0);
+  });
+
+  it("발생 예정분을 다 쓰고도 넘는 몫만 초과사용이다 — 12/24·12/28 을 함께 승인하면 12/28 의 0.5일", () => {
+    const s = summarizeLeave(hire, now, [...past, use("2026-12-24"), use("2026-12-28")]);
+    expect(s.awaitingUsed).toBe(1); // 12/23 발생분 1일을 두 휴가가 나눠 쓴다
+    expect(s.overdrawn).toBe(0.5);
+    expect(s.remaining).toBe(-0.5);
+    // 시간이 지나도 같은 결론이다 — 12/28 이 지난 뒤에도 초과는 0.5일
+    const later = summarizeLeave(hire, d("2026-12-29"), [...past, use("2026-12-24"), use("2026-12-28")]);
+    expect(later.overdrawn).toBe(0.5);
+    expect(later.remaining).toBe(-0.5);
+    expect(later.awaitingUsed).toBe(0);
+  });
+
+  it("더 나중 휴가는 더 나중 발생분이 덮는다 — 12/24 는 12/23 분, 1/25 는 1/23 분", () => {
+    const s = summarizeLeave(hire, now, [...past, use("2026-12-24"), use("2027-01-25")]);
+    expect(s.overdrawn).toBe(0);
+    expect(s.awaitingUsed).toBe(2);
+    expect(s.remaining).toBe(0.5);
+  });
+
+  it("이미 진 빚이 있으면 먼저 생기는 발생분은 그 빚부터 갚는다 — 뒤의 휴가가 그 몫을 쓸 수 없다", () => {
+    // 지금 −0.5(11/20 에 1일을 더 썼다). 12/23 발생 1일 중 0.5일은 그 빚을 갚고, 12/24 휴가는 남은 0.5일만 쓴다
+    const s = summarizeLeave(hire, now, [...past, use("2026-11-20"), use("2026-12-24")]);
+    expect(s.awaitingUsed).toBe(0.5);
+    expect(s.overdrawn).toBe(1); // 11/20 의 0.5 + 12/24 의 0.5
+    const after = summarizeLeave(hire, d("2026-12-24"), [...past, use("2026-11-20"), use("2026-12-24")]);
+    expect(after.overdrawn).toBe(0.5); // 12/23 분이 빚 0.5 를 갚고 0.5 는 12/24 가 썼다 → 12/24 의 0.5 가 남는다
+    expect(after.remaining).toBe(-0.5);
+  });
+
+  it("승인하고도 잔여가 그대로인 까닭을 적는 문구 — 없으면 빈 문자열(예전 문구 그대로)", () => {
+    const s = summarizeLeave(hire, now, [...past, use("2026-12-24")]);
+    expect(awaitingNote(s)).toBe("승인된 휴가 1일은 휴가일 전에 발생하는 연차에서 차감 예정");
+    expect(awaitingNote(summarizeLeave(hire, now, past))).toBe("");
+    expect(awaitingNote({})).toBe("");
+  });
+
+  it("1년을 넘긴 직원·연차 미적용 직원은 달라지지 않는다 — 월 개근분이 없다", () => {
+    const y2 = summarizeLeave(d("2024-12-15"), d("2026-11-27"), [{ date: d("2026-12-01"), days: -16, type: "USE" }]);
+    expect(y2.awaitingUsed).toBe(0);
+    expect(y2.overdrawn).toBe(1);
+    const off = summarizeLeave(hire, now, [use("2026-12-24")], { eligible: false });
+    expect(off.awaitingUsed).toBe(0);
+    expect(off.overdrawn).toBe(1);
   });
 });

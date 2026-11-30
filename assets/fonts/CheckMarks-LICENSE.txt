@@ -1,4 +1,4 @@
-CheckMarks-*.woff2 — DejaVu Sans / DejaVu Sans Bold 에서 U+2610-2612, U+2713-2714 만 뽑은 서브셋
+CheckMarks-*.woff2 — DejaVu Sans / DejaVu Sans Bold 에서 U+2190-2193, U+26A0, U+2610-2612, U+2713-2714 만 뽑은 서브셋
 (pyftsubset). 원 글꼴의 저작권·라이선스는 아래와 같다.
 
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/

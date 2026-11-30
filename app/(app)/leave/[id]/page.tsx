@@ -12,6 +12,8 @@ import {
   legacySourceLabel,
   parseConsentRecord,
   type OverdraftConsentRecord,
+  asOfLeaveBasisLabel,
+  asOfLeaveBasisText,
 } from "@/lib/leave-overdraft";
 import CompGrantButton from "@/components/CompGrantButton";
 import LeaveTxnDeleteButton from "@/components/LeaveTxnDeleteButton";
@@ -160,6 +162,13 @@ export default async function EmployeeLeavePage({
             <div className="text-[11px] text-sky-700 mt-1 break-keep">
               다음 연차기간({ymd(new Date(p.end.getTime() + 86400000))}~) 날짜로 승인된 {summary.deferredUsed}일은
               그날 새로 발생하는 연차에서 차감됩니다
+            </div>
+          )}
+          {/* 발생일 뒤 날짜로 미리 승인된 휴가(1년 미만) — 그 휴가일 전에 발생하는 연차가 덮으므로 초과사용이 아니고,
+              사용·잔여에도 아직 넣지 않았다. 적지 않으면 승인된 휴가가 어디에도 안 보인다 */}
+          {summary.awaitingUsed > 0 && (
+            <div className="text-[11px] text-sky-700 mt-1 break-keep">
+              승인된 휴가 중 {summary.awaitingUsed}일은 그 휴가일 전에 발생하는 연차에서 차감됩니다 (아직 사용·잔여에 넣지 않음)
             </div>
           )}
         </div>
@@ -316,7 +325,10 @@ export default async function EmployeeLeavePage({
                     ? `${
                         rec.figures.next
                           ? `다음 연차기간(${rec.figures.next.start} ~ ${rec.figures.next.end}) 사용 가능`
-                          : "신청 시점 잔여"
+                          : rec.figures.asOfLeave
+                            ? // 휴가일 기준으로 판정한 기록 — 지금 잔여가 아니라 그날 쓸 수 있는 일수다(발생 예정분 포함)
+                              `${asOfLeaveBasisLabel(rec.figures.asOfLeave)} 사용 가능${asOfLeaveBasisText(rec.figures.asOfLeave)}`
+                            : "신청 시점 잔여"
                       } ${rec.figures.remaining}일 − 승인 대기 ${rec.figures.pending}일 − 이번 신청 ${rec.figures.days}일 → 승인 시 ${rec.figures.after}일`
                     : `승인 시 잔여 ${r.overdraftAfter ?? "-"}일`}
                 </div>

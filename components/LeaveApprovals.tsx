@@ -26,6 +26,8 @@ interface Req {
    * 초과 사용이 아니라 동의 없이 접수된 건이다 — 현재 잔여만 보고 초과로 읽지 않게 표시한다.
    */
   next?: { start: string; grant: number; after: number } | null;
+  /** 휴가일 전에 발생하는 연차(1년 미만의 월 개근분)를 넣어 판정한 신청 */
+  accrual?: { dates: string[]; accrued: number; after: number; at: string | null } | null;
   employee: { name: string; department: string | null };
 }
 
@@ -119,6 +121,23 @@ export default function LeaveApprovals({ requests }: { requests: Req[] }) {
                 >
                   다음 연차기간({r.next.start}~) 연차 · 승인 시 그 기간 잔여 {r.next.after}일
                   {r.next.after < 0 && " — 발생분 초과, 확인 필요"}
+                </span>
+              )}
+              {r.accrual && (
+                <span
+                  className={`block text-[11px] font-normal whitespace-nowrap ${
+                    r.accrual.after < 0 ? "text-red-600" : "text-sky-700"
+                  }`}
+                  title={
+                    `휴가일 전에 발생하는 연차(${r.accrual.dates.join("·")} ${r.accrual.accrued}일)를 넣어 판정했습니다. ` +
+                    (r.accrual.after < 0
+                      ? "그래도 넘습니다 — 승인 전에 확인하세요."
+                      : "휴가일에는 이미 발생해 있는 연차라, 현재 잔여보다 많아도 초과 사용이 아닙니다.") +
+                    (r.accrual.at ? ` (뒤에 이미 잡혀 있는 ${r.accrual.at} 휴가까지 본 수치)` : "")
+                  }
+                >
+                  {r.accrual.dates.join("·")} 발생 {r.accrual.accrued}일 반영 · 승인 시 {r.accrual.after}일
+                  {r.accrual.after < 0 && " — 확인 필요"}
                 </span>
               )}
             </td>

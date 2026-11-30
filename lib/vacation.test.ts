@@ -17,6 +17,7 @@ import {
   isMaterialChange,
   isSelectable,
   leaveDates,
+  overdraftNoticeFor,
   parseContent,
   publishProblems,
   remindable,
@@ -151,7 +152,87 @@ describe("선택 — 날짜별로 섞어 고르고, 미응답은 아무 선택�
   });
 });
 
-describe("잔여 판정 — 부족하면 막는다(마이너스·선사용·무급으로 바꾸지 않는다)", () => {
+describe("잔여 판정 — 휴가일 기준으로 보고, 그래도 모자라면 막지 않고 초과사용 동의를 받는다", () => {
+  const judged = (date: string, available: number, accrued = 0, accrualDates: string[] = []) => ({
+    date,
+    days: 1,
+    available,
+    after: Math.round((available - 1) * 100) / 100,
+    overdrawn: available - 1 < 0,
+    accrued,
+    accrualDates,
+  });
+
+  it("휴가일 전에 발생하는 연차를 넣는다 — 잔여 0.5 · 12/23 발생 1일 · 12/24 연차 → 초과가 아니다", () => {
+    const b = checkBalance({ remaining: 0.5, pending: 0, adding: 1, releasing: 0, dates: [judged("2026-12-24", 1.5, 1, ["2026-12-23"])] });
+    expect(b).toMatchObject({ after: 0.5, shortage: 0, accruing: 1, accrualDates: ["2026-12-23"], overdrafts: [] });
+  });
+
+  it("휴가일 기준으로도 넘는 날짜만 초과로 남는다 — 12/24 는 덮이고 12/28 이 넘는다", () => {
+    const b = checkBalance({
+      remaining: 0.5,
+      pending: 0,
+      adding: 2,
+      releasing: 0,
+      dates: [judged("2026-12-28", 0.5, 1, ["2026-12-23"]), judged("2026-12-24", 1.5, 1, ["2026-12-23"])],
+    });
+    expect(b.after).toBe(-0.5);
+    expect(b.shortage).toBe(0.5);
+    expect(b.overdrafts.map((o) => o.date)).toEqual(["2026-12-28"]);
+  });
+
+  it("발생 전 날짜만 넘고 끝에는 남는 경우 — 예상 잔여가 플러스여도 그 날짜는 초과다", () => {
+    const b = checkBalance({
+      remaining: 0.5,
+      pending: 0,
+      adding: 2,
+      releasing: 0,
+      dates: [judged("2026-12-20", 0.5), judged("2027-01-25", 1.5, 2, ["2026-12-23", "2027-01-23"])],
+    });
+    expect(b.after).toBe(0.5); // 0.5 − 2 + 발생 예정 2
+    expect(b.shortage).toBe(0.5);
+    expect(b.overdrafts.map((o) => o.date)).toEqual(["2026-12-20"]);
+  });
+
+  it("예상 잔여는 마지막으로 고른 날짜의 판정값이다 — 넘긴 순서와 무관하고, 발생분이 없으면 예전 식과 같다", () => {
+    const a = checkBalance({ remaining: 5, pending: 1, adding: 2, releasing: 0, dates: [judged("2026-12-29", 3), judged("2026-12-28", 4)] });
+    expect(a).toMatchObject({ after: 2, shortage: 0, accruing: 0, accrualDates: [] }); // 5 − 1 − 2
+    expect(a.reserved).toBeUndefined();
+  });
+
+  it("이미 승인된 휴가가 쓸 몫을 따로 싣는다 — 확정 잔여 0.5 + 발생 예정 1 − 승인된 12/24 휴가 1 − 이번 12/28 1 = −0.5", () => {
+    const b = checkBalance({
+      remaining: 0.5,
+      pending: 0,
+      adding: 1,
+      releasing: 0,
+      dates: [judged("2026-12-28", 0.5, 1, ["2026-12-23"])],
+      reserved: 1,
+    });
+    expect(b).toMatchObject({ after: -0.5, shortage: 0.5, accruing: 1, reserved: 1 });
+    expect(b.remaining + b.accruing - b.reserved! - b.pending + b.releasing - b.adding).toBe(b.after);
+    // 0 이하면 키가 없다 — 그 전에 저장된 원문과 같은 모양
+    expect("reserved" in checkBalance({ remaining: 1, pending: 0, adding: 1, releasing: 0, dates: [judged("2026-12-28", 1)], reserved: 0 })).toBe(false);
+  });
+
+  it("뒤에 이미 잡혀 있는 휴가가 더 빠듯하면 그 날짜 기준임을 밝힌다", () => {
+    const t = overdraftNoticeFor([{ ...judged("2026-12-24", 0.5, 1, ["2026-12-23"]), at: "2026-12-26" }]);
+    expect(t).toContain("이미 잡혀 있는 12/26");
+    expect(t).not.toContain("그날 기준 사용 가능");
+  });
+
+  it("초과 안내문 — 넘는 날짜와 그날 기준 수치, 일반 휴가신청과 같은 동의 내용, 정상근무를 고르면 필요 없다는 말", () => {
+    const t = overdraftNoticeFor([judged("2026-12-28", 0.5, 1, ["2026-12-23"])]);
+    expect(t).toContain("12/28");
+    expect(t).toContain("그날 기준 사용 가능 *0.5일*");
+    expect(t).toContain("2026-12-23 발생 예정 1일 포함");
+    expect(t).toContain("*신청 후 -0.5일*");
+    expect(t).toContain("앞으로 발생할 연차를 미리 당겨 쓰는 것");
+    expect(t).toContain("퇴직월 급여에서 공제");
+    expect(t).toContain("정상근무를 선택한 날짜에는 이 동의가 필요하지 않습니다");
+    expect(bannedPhrasesIn(t)).toEqual([]);
+  });
+
   it("잔여 안이면 통과", () => {
     const b = checkBalance({ remaining: 5, pending: 1, adding: 3, releasing: 0 });
     expect(b.after).toBe(1);
@@ -342,7 +423,7 @@ describe("제출 원문", () => {
     ],
     skipped: [{ date: "2027-01-01", label: "1/1 (금)", reason: "공휴일(신정)" }],
     leaveTotal: kind === "LEAVE" ? 1 : 0,
-    balance: { remaining: 5, pending: 0, adding: 1, releasing: 0, after: 4, shortage: 0, basis: "입사일 기준", scheduled: 0 },
+    balance: { remaining: 5, pending: 0, adding: 1, releasing: 0, after: 4, shortage: 0, accruing: 0, accrualDates: [], overdrafts: [], basis: "입사일 기준", scheduled: 0 },
     statement: kind === "LEAVE" ? APPLICATION_STATEMENT : null,
     checks: kind === "LEAVE" ? CHECK_ITEMS.map((c) => ({ label: c.label, checked: true })) : null,
     signature: kind === "LEAVE" ? { method: "슬랙 본인 계정 + 성명 입력", typedName: "가상직원", account: "슬랙 사용자 U1" } : null,
@@ -356,6 +437,43 @@ describe("제출 원문", () => {
     for (const t of ["연차유급휴가 신청서", "가상학원", "가상직원", "교수부", "겨울방학 안내", "제2판", "신청 총량", "산정 기준", "본원 교무실", APPLICATION_STATEMENT[1], "VW-1-1-1", "2026-12-10 14:00:00 (KST)", "성명(직접 입력)"])
       expect(h).toContain(t);
     expect(h).toContain("공휴일(신정)");
+  });
+
+  it("초과가 없는 신청서에는 급여공제 동의란이 없다", () => {
+    const h = renderSubmissionHtml(snap("LEAVE"));
+    expect(h).not.toContain("급여 공제 동의");
+    expect(h).not.toContain("휴가일 전 발생 예정");
+  });
+
+  it("휴가일 전에 발생하는 연차를 넣었으면 그 근거를 적는다", () => {
+    const s = snap("LEAVE");
+    s.balance = { ...s.balance, remaining: 0.5, after: 0.5, accruing: 1, accrualDates: ["2026-12-23"] };
+    const h = renderSubmissionHtml(s);
+    expect(h).toContain("휴가일 전 발생 예정");
+    expect(h).toContain("1일 (2026-12-23)");
+    // 그 전의 「확정분이 아니어서 가용량에 넣지 않았습니다」는 더 적지 않는다
+    expect(h).not.toContain("가용량에 넣지 않았습니다");
+  });
+
+  it("초과 신청 — 본인이 본 안내문과 체크한 동의 문구, 날짜별 수치를 원문에 싣는다", () => {
+    const s = snap("LEAVE");
+    const row = { date: "2026-12-29", days: 1, available: 0.5, after: -0.5, overdrawn: true, accrued: 0, accrualDates: [] as string[] };
+    s.balance = { ...s.balance, remaining: 0.5, after: -0.5, shortage: 0.5, overdrafts: [row] };
+    s.overdraft = { notice: overdraftNoticeFor([row]), label: "위 내용을 확인했으며, 퇴직 시 남은 연차 초과분을 퇴직월 급여에서 공제하는 데 동의합니다.", dates: [row] };
+    const h = renderSubmissionHtml(s);
+    expect(h).toContain("잔여 초과 신청 — 퇴직월 급여 공제 동의");
+    expect(h).toContain("퇴직월 급여에서 공제");
+    expect(h).toContain("☑ 위 내용을 확인했으며");
+    expect(h).toContain("-0.5일");
+    // 슬랙 서식 기호는 문서에 남기지 않는다
+    expect(h).not.toContain("*신청 후");
+  });
+
+  it("그 전에 저장된 원문(새 항목이 없는 기록)도 그대로 그린다", () => {
+    const s: any = snap("LEAVE");
+    s.balance = { remaining: 5, pending: 0, adding: 1, releasing: 0, after: 4, shortage: 0, basis: "입사일 기준", scheduled: 3 };
+    const h = renderSubmissionHtml(s);
+    expect(h).toContain("앞으로 발생 예정 3일은 확정분이 아니어서 가용량에 넣지 않았습니다");
   });
 
   it("정상근무만 — 신청서가 아니라 확인 내역이고 서명·신청 문구가 없다", () => {

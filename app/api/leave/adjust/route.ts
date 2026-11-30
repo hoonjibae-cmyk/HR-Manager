@@ -4,7 +4,7 @@ import { isAuthed } from "@/lib/auth";
 import { adjustLeave } from "@/lib/leave-service";
 import { logActivity } from "@/lib/activity";
 import { postMessage, slackConfigured } from "@/lib/slack";
-import { businessDaysFrom, currentLeavePeriod } from "@/lib/leave";
+import { awaitingNote, businessDaysFrom, currentLeavePeriod } from "@/lib/leave";
 import { ymd } from "@/lib/format";
 import { isContractorContract } from "@/lib/constants";
 
@@ -133,7 +133,7 @@ export async function POST(req: Request) {
   }
 
   try {
-    const results: Array<{ name: string; remaining: number; compRemaining: number }> = [];
+    const results: Array<{ name: string; remaining: number; compRemaining: number; awaiting?: number }> = [];
     let notified = 0;
     let notifyFailed = 0;
     let notifyError: string | undefined;
@@ -150,6 +150,8 @@ export async function POST(req: Request) {
         name: emp.name,
         remaining: summary.remaining,
         compRemaining: comp.remaining,
+        // 발생일 뒤 날짜로 넣은 사용(1년 미만) — 그 휴가일 전에 발생하는 연차가 덮어 잔여가 그대로일 수 있다
+        ...(summary.awaitingUsed > 0 ? { awaiting: summary.awaitingUsed } : {}),
       });
 
       if (!b.notify) continue;
@@ -177,7 +179,7 @@ export async function POST(req: Request) {
           ? `현재 대휴 잔여: *${comp.remaining}일*`
           : `현재 잔여 연차: *${summary.remaining}일*  (${summary.period.label} · ${ymd(
               summary.period.start
-            )} ~ ${ymd(summary.period.end)})`,
+            )} ~ ${ymd(summary.period.end)})` + (awaitingNote(summary) ? `\n_${awaitingNote(summary)}_` : ""),
         "",
         "내용이 다르면 관리자에게 알려주세요.",
       ];

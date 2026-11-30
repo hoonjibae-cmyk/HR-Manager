@@ -41,6 +41,8 @@ export interface LeaveRow {
   remaining: number;
   /** 지난 기간 초과사용이 이번 기간 발생분에서 먼저 빠진 일수 — 발생 − 이 값 − 사용 = 잔여 */
   priorOverdraft: number;
+  /** 승인됐지만 아직 쓰지 않은 휴가 중 그 휴가일 전에 발생할 연차가 덮는 일수 — 사용·잔여에 아직 없다 */
+  awaiting: number;
   compGranted: number;
   compUsed: number;
   compRemaining: number;
@@ -292,6 +294,14 @@ export default function LeaveTable({
                         title="지난 연차기간에 발생분보다 더 쓴 만큼이 이번 기간 발생분에서 먼저 빠졌습니다"
                       >
                         지난 기간 초과 −{r.priorOverdraft}
+                      </div>
+                    )}
+                    {r.awaiting > 0 && (
+                      <div
+                        className="text-[10px] font-normal text-sky-700 whitespace-nowrap"
+                        title="승인됐지만 아직 쓰지 않은 휴가입니다. 그 휴가일 전에 발생하는 연차에서 차감될 예정이라 초과사용이 아니고, 사용·잔여에도 아직 넣지 않았습니다"
+                      >
+                        발생 예정분 차감 {r.awaiting}
                       </div>
                     )}
                   </td>

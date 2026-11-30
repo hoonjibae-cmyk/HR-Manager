@@ -22,9 +22,12 @@ import {
   resultView,
   selectableDatesInView,
   signModalView,
+  signViewHasOverdraft,
   waitingView,
   allChecked,
 } from "./vacation-slack";
+import { OVERDRAFT_CONSENT_REQUIRED } from "./leave-overdraft";
+import { awaitingNote } from "./leave";
 import {
   ForbiddenError,
   approveGroup,
@@ -92,6 +95,8 @@ function outcomeMessage(o: SubmitOutcome): string | null {
       return `선택할 수 없게 된 날짜가 있습니다:\n${o.dates.map((d) => `• ${d.date} — ${d.reason}`).join("\n")}\n다시 열어 확인해 주세요. 아무것도 제출되지 않았습니다.`;
     case "SHORTAGE":
       return shortageText(o.balance);
+    case "OVERDRAFT_CONSENT":
+      return "사용할 수 있는 연차를 넘는 신청이 있습니다 — 서명 화면의 안내를 확인하고 동의란에 체크해야 제출할 수 있습니다. 아무것도 제출되지 않았습니다.";
     case "FORBIDDEN":
       return o.reason;
     default:
@@ -99,10 +104,14 @@ function outcomeMessage(o: SubmitOutcome): string | null {
   }
 }
 
+/**
+ * 잔여가 모자라 **막는** 경우 — 연차 미적용 직원뿐이다(관리자가 부여한 잔여 안에서만 쓸 수 있고, 당겨 쓸
+ * 발생분이 없어 동의로 넘길 수 없다). 그 밖의 직원은 막지 않고 서명 화면에서 초과사용 동의를 받는다.
+ */
 function shortageText(b: { remaining: number; pending: number; adding: number; after: number }): string {
   return (
     `연차 잔여가 부족합니다 — 현재 확정 잔여 ${b.remaining}일, 승인 대기 ${b.pending}일, 새로 고른 연차 ${b.adding}일.\n` +
-    "일부 날짜를 정상근무로 바꾸거나 문의 담당자에게 확인해 주세요. 부족분을 마이너스 연차·선사용·무급·급여 공제로 처리하지 않습니다."
+    "연차 미적용 대상이라 관리자가 따로 부여한 잔여 안에서만 신청할 수 있습니다. 일부 날짜를 정상근무로 바꾸거나 문의 담당자에게 확인해 주세요."
   );
 }
 
@@ -161,7 +170,9 @@ export async function handleVacationSubmission(payload: any): Promise<Response |
           if (left.length)
             return noticeView("선택 확인", `선택할 수 있는 날짜가 바뀌었습니다: ${left.map(dayLabel).join(", ")}. *뒤로* 를 눌러 다시 확인해 주세요. 아무것도 제출되지 않았습니다.`, { close: "뒤로" });
           const { balance } = balanceFor(v, clean);
-          if (balance.shortage > 0) return noticeView("연차 잔여 부족", `${shortageText(balance)}\n\n*뒤로* 를 눌러 선택을 바꿔 주세요. 아무것도 제출되지 않았습니다.`, { close: "뒤로" });
+          // 휴가일 기준으로도 넘으면 막지 않고 서명 화면에서 초과사용 동의를 받는다. 연차 미적용 직원만 여기서 막는다
+          if (balance.shortage > 0 && !v.summary.eligible)
+            return noticeView("연차 잔여 부족", `${shortageText(balance)}\n\n*뒤로* 를 눌러 선택을 바꿔 주세요. 아무것도 제출되지 않았습니다.`, { close: "뒤로" });
           const { preview } = await signPreview(v, clean);
           return signModalView({ assignmentId: aid, versionId: v.version.id, choices: clean, preview });
         })
@@ -170,10 +181,12 @@ export async function handleVacationSubmission(payload: any): Promise<Response |
     }
 
     if (cb === "vac_sign") {
-      const { checks, signedName } = readSignValues(view);
+      const { checks, signedName, overdraftConsent } = readSignValues(view);
       const errors: Record<string, string> = {};
       if (!allChecked(checks)) errors.checks = "확인 항목 세 가지를 모두 직접 확인해 주세요.";
       if (!signedName) errors.signed_name = "성명을 직접 입력해 주세요.";
+      // 동의란이 그려진 화면이면(잔여 초과 신청) 체크해야 낼 수 있다 — 체크하지 않으려면 뒤로 가 정상근무를 고른다
+      if (signViewHasOverdraft(view) && !overdraftConsent) errors.overdraft = OVERDRAFT_CONSENT_REQUIRED;
       if (Object.keys(errors).length) return json({ response_action: "errors", errors });
       const aid = Number(meta.aid);
       // 제출(잠금·재검증·원문 생성)은 3초를 넘길 수 있다 — 처리 중 화면으로 먼저 답하고 뒤에서 끝낸다.
@@ -186,10 +199,11 @@ export async function handleVacationSubmission(payload: any): Promise<Response |
             versionId: Number(meta.vid),
             choices: meta.c ?? {},
             idempotencyKey: `sign:${view.id}`,
-            signature: { typedName: signedName, checks },
+            // 동의란이 없던 화면에서 온 체크값은 믿지 않는다(그 화면에는 동의할 내용이 보이지 않았다)
+            signature: { typedName: signedName, checks, overdraftConsent: signViewHasOverdraft(view) && overdraftConsent },
             shown: Array.isArray(meta.s) ? meta.s.map(Number) : null,
           });
-          if (out.status === "SIGNATURE_INVALID" || out.status === "BALANCE_CHANGED") {
+          if (out.status === "SIGNATURE_INVALID" || out.status === "BALANCE_CHANGED" || out.status === "OVERDRAFT_CONSENT") {
             const v = await employeeView(aid, userId);
             const clean = sanitizeChoices(meta.c ?? {}, v.infos);
             const { preview } = await signPreview(v, clean);
@@ -201,7 +215,9 @@ export async function handleVacationSubmission(payload: any): Promise<Response |
               banner:
                 out.status === "SIGNATURE_INVALID"
                   ? `${out.reason} 확인 항목과 성명을 다시 입력해 주세요. 아직 제출되지 않았습니다.`
-                  : `화면을 연 뒤 연차 잔여·승인 대기가 바뀌었습니다(현재 확정 잔여 ${out.balance.remaining}일, 승인 대기 ${out.balance.pending}일). 바뀐 숫자를 확인하고 다시 서명해 주세요. 아직 제출되지 않았습니다.`,
+                  : out.status === "OVERDRAFT_CONSENT"
+                    ? "사용할 수 있는 연차를 넘는 신청이 있습니다. 아래 안내를 확인하고 동의란에 체크한 뒤 다시 서명해 주세요 — 동의하지 않으려면 뒤로 가 정상근무를 고르면 됩니다. 아직 제출되지 않았습니다."
+                    : `화면을 연 뒤 연차 잔여·승인 대기가 바뀌었습니다(현재 확정 잔여 ${out.balance.remaining}일, 승인 대기 ${out.balance.pending}일). 바뀐 숫자를 확인하고 다시 서명해 주세요. 아직 제출되지 않았습니다.`,
             });
           }
           return viewForOutcome(out);
@@ -436,7 +452,10 @@ export async function handleVacationAction(payload: any, origin: string): Promis
         const { summary } = await leaveBalanceOf(emp as any);
         await slackCall("chat.postMessage", {
           channel: su,
-          text: `✅ 방학 근무·연차 공고로 낸 연차 신청(${r.approved.map(dayLabel).join(", ")})이 승인되었습니다. 연차 잔여 ${summary.remaining}일.`,
+          // 휴가일 전에 발생하는 연차로 덮이는 휴가는 승인해도 잔여가 그대로다 — 그 까닭을 함께 적는다
+          text:
+            `✅ 방학 근무·연차 공고로 낸 연차 신청(${r.approved.map(dayLabel).join(", ")})이 승인되었습니다. ` +
+            `연차 잔여 ${summary.remaining}일${awaitingNote(summary) ? ` (${awaitingNote(summary)})` : ""}.`,
         }).catch(() => {});
         await refreshHomeTab(su).catch(() => {});
       }

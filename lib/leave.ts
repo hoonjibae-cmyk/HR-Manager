@@ -101,6 +101,16 @@ export interface LeaveSummary {
    * 화면이 따로 적지 않으면 승인된 휴가가 어디에도 안 보인다.
    */
   deferredUsed: number;
+  /**
+   * **아직 오지 않은 휴가가 그 휴가일 전에 발생할 연차로 덮이는 일수**(1년 미만의 월 개근분).
+   * 잔여 0.5일 · 12/23 에 1일 발생하는 직원의 12/24 휴가(1일)를 미리 승인해 두면 그 1일은 12/23 발생분이
+   * 덮는다 — 이 값이 1 이고 지금 잔여는 0.5 그대로다. **초과사용이 아니다**(휴가일에는 그 연차가 이미 있다):
+   * `overdrawn` 에 넣지 않고 사용·잔여에도 아직 세지 않는다. 그 발생일이 지나면 새 lot 에서 정상 차감되고 0 이 된다.
+   * 그래서 잔여는 '지금 더 써도 초과가 되지 않는 일수' 로 남는다 — 발생일을 지나도 승인된 휴가 때문에 출렁이지 않는다.
+   * 화면이 따로 적지 않으면 승인된 휴가가 어디에도 안 보인다(`deferredUsed` 와 같은 사정).
+   * 판정(`leavePoolFor`)은 '승인된 휴가를 모두 뺀 값' 에서 시작하므로 `remaining − awaitingUsed` 를 넘긴다.
+   */
+  awaitingUsed: number;
   /** 이번 연차기간 기준 현황 — 화면·슬랙은 이쪽을 우선 표시한다 */
   period: LeavePeriod;
   lots: Lot[];
@@ -288,6 +298,16 @@ export function summarizeLeave(
   let priorOverdraft = 0;
   // 이번 기간 뒤 날짜의 사용 — 지금은 세지 않고 일수만 모아 둔다
   let deferredUsed = 0;
+  // **앞으로 발생할 월 개근분**(1년 미만) — 아직 오지 않은 휴가는 그 휴가일까지 발생할 몫을 쓸 수 있다.
+  // 그날에는 그 연차가 이미 생겨 있으므로 미리 당겨 쓰는 것(초과사용)이 아니다. 다만 먼저 생기는 발생분은
+  // 그 전에 진 빚(이미 초과사용인 몫)부터 갚으므로, 빚이 생길 때마다 앞쪽 용량을 그만큼 깎아 둔다.
+  const upcoming =
+    eligible && period.serviceYear === 1
+      ? generateGrants(hireDate, addDays(period.endExclusive, -1))
+          .filter((l) => l.source === "MONTHLY" && isAfter(l.grantDate, asOf))
+          .map((l) => ({ date: l.grantDate, left: l.days }))
+      : [];
+  let awaitingUsed = 0;
 
   for (const use of uses) {
     // **asOf 가 속한 기간 뒤의 사용은 아직 생기지 않은 발생분의 몫이다.** 다음 기간 날짜로 미리
@@ -301,6 +321,22 @@ export function summarizeLeave(
     }
     const inP = inPeriod(use.date);
     let need = use.days;
+
+    // ⓪ **아직 오지 않은 휴가** — 그 휴가일까지 발생할 월 개근분이 **먼저** 덮는다(초과사용이 아니다).
+    //    지금은 사용·잔여에 세지 않고 일수만 모아 둔다. 그 발생일이 지나면 ① 이 lot 에서 뺀다.
+    //    지금 가진 연차보다 먼저 쓰는 이유: 그래야 잔여가 '지금 더 써도 초과가 되지 않는 일수' 로 남는다
+    //    (12/23 발생 · 12/24 휴가면 지금의 0.5일은 그 전에 써도 된다 — 판정 `leavePoolFor` 와 같은 답).
+    //    지금 것부터 빼면 승인 순간 잔여가 0 이 됐다가 발생일에 0.5 로 돌아온다(총합은 같고 표시만 출렁인다).
+    if (isAfter(use.date, asOf)) {
+      for (const u of upcoming) {
+        if (need <= 0) break;
+        if (u.left <= 0 || isAfter(u.date, use.date)) continue;
+        const take = Math.min(u.left, need);
+        u.left -= take;
+        awaitingUsed += take;
+        need -= take;
+      }
+    }
 
     // ① 쓴 날 유효한 lot 에서 — 오래된 것부터(FIFO)
     for (let i = 0; i < lots.length && need > 0; i++) {
@@ -339,6 +375,16 @@ export function summarizeLeave(
       overdraft += need;
       if (inP) overdraftInPeriod += need;
       else priorOverdraft += need;
+      // 이 빚은 앞으로 생기는 발생분이 먼저 갚는다 — 그만큼은 뒤의 휴가가 쓸 수 없다.
+      // (미래 휴가의 빚끼리는 합친다 — 사이에 낀 발생분이 앞의 빚을 갚는 것까지 상계하지는 않는다.
+      //  그 발생일이 지나면 ② 가 실제로 갚아 수치가 내려간다. 보수적인 쪽이다.)
+      let owe = need;
+      for (const u of upcoming) {
+        if (owe <= 0) break;
+        const pay = Math.min(u.left, owe);
+        u.left -= pay;
+        owe -= pay;
+      }
     }
   }
 
@@ -434,6 +480,7 @@ export function summarizeLeave(
     remaining,
     overdrawn: overdraft,
     deferredUsed,
+    awaitingUsed,
     period: {
       start: period.start,
       end: addDays(period.endExclusive, -1),
@@ -462,6 +509,16 @@ export function summarizeLeave(
 export function priorOverdraftPart(p: { priorOverdraft?: number | null }): string {
   const n = p.priorOverdraft ?? 0;
   return n > 0 ? ` · 지난 기간 초과사용 −${n}` : "";
+}
+
+/**
+ * 「승인된 휴가 1일은 휴가일 전에 발생하는 연차에서 차감 예정」 — 승인됐지만 아직 사용·잔여에 세지 않은 일수
+ * (`awaitingUsed`). **승인하고도 잔여가 그대로인 까닭**이라, 승인 뒤 잔여를 적는 자리마다 함께 적는다
+ * (문구가 자리마다 갈리지 않게 한곳에서 만든다). 없으면 빈 문자열 — 예전 문구 그대로다.
+ */
+export function awaitingNote(s: { awaitingUsed?: number | null }): string {
+  const n = s.awaitingUsed ?? 0;
+  return n > 0 ? `승인된 휴가 ${n}일은 휴가일 전에 발생하는 연차에서 차감 예정` : "";
 }
 
 /** 대체휴일 보상연차(대휴) 요약 — 운영자 수동 부여(GRANT/ADJUST±), 사용(USE) */

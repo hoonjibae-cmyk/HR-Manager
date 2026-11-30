@@ -5,7 +5,8 @@
 // 변경·취소를 날짜 단위로 기존 절차(철회·취소 요청 → 운영진 승인 → 원장 복원)에 태운다.
 import { prisma } from "./db";
 import { isContractorContract, LEAVE_STATUS_LABEL, LEAVE_TYPE_LABEL, parseSchedule } from "./constants";
-import { leaveBalanceOf, pendingAnnualDays, ineligibleReason, nextPeriodStart } from "./leave-slack";
+import { leaveBalanceOf, pendingAnnualDays, pendingAnnualRequests, poolFromBalance, ineligibleReason, nextPeriodStart } from "./leave-slack";
+import { buildConsentRecord, checkAgainstPool, OVERDRAFT_CONSENT_LABEL, type OverdraftCheck, type OverdraftConsentRecord } from "./leave-overdraft";
 import { priorOverdraftPart } from "./leave";
 import { withEmployeeLeaveLock } from "./leave-lock";
 import { preApproverFor } from "./leave-approval";
@@ -20,6 +21,7 @@ import {
   NOTICE_BODY,
   APPLICATION_STATEMENT,
   CHECK_ITEMS,
+  approvalNotesFor,
   assignmentState,
   blockingProblems,
   changeSummary,
@@ -35,6 +37,7 @@ import {
   isSelectable,
   kstLabel,
   leaveDates,
+  overdraftNoticeFor,
   parseContent,
   publishProblems,
   remindable,
@@ -49,13 +52,14 @@ import {
   type BalanceCheck,
   type Choices,
   type DateInfo,
+  type DateJudgement,
   type ExistingLeave,
   type NoticeContent,
   type SubmissionSnapshot,
   type TargetEmployee,
   type WorkCondition,
 } from "./vacation";
-import { snapshotHash } from "./vacation-hash";
+import { snapshotHash, recordHash } from "./vacation-hash";
 import {
   groupApprovalBlocks,
   noticeDmBlocks,
@@ -526,6 +530,10 @@ export interface EmployeeView {
   balance: ChoiceBalance;
   basis: string;
   summary: any;
+  /** 잔여·원장 — 날짜별 판정(`balanceFor`)이 일반 휴가신청과 같은 함수에 넘긴다 */
+  bal: Awaited<ReturnType<typeof leaveBalanceOf>>;
+  /** 승인 대기(중간결재 대기 포함) 연차 신청 — 이 공고로 이미 낸 것 포함 */
+  pendings: { id: number; start: Date; days: number }[];
   ownByDate: Map<string, any>;
   ownStatus: Record<string, string>;
   active: any | null;
@@ -546,10 +554,13 @@ export async function employeeView(assignmentId: number, slackUserId: string, cl
   const emp = a.employee;
   const holidays = await holidaysMap();
   const { byEmp, dayOffs } = await existingFor(client, [emp.id], content.dates, holidays, a.id);
-  const { summary, eligibility } = await leaveBalanceOf(emp);
+  const bal = await leaveBalanceOf(emp);
+  const { summary, eligibility } = bal;
   // 이번 연차기간 잔여에 비추므로 **이번 기간 날짜의 대기만** 센다 — 다음 기간 날짜로 미리 낸 신청은
   // 그때 새로 발생하는 연차에서 빠져 이 잔여를 깎지 않는다(공고의 연차 선택도 이번 기간 날짜뿐이다)
   const pending = await pendingAnnualDays(emp.id, client, { before: nextPeriodStart(summary) });
+  // 날짜별 판정에는 대기 신청을 날짜째 넘긴다(어느 발생분을 쓰는지는 날짜가 정한다)
+  const pendings = await pendingAnnualRequests(emp.id, client);
   const cond = emp.department ? content.conditions[emp.department] ?? null : null;
   const infos = content.dates.map((date) =>
     dateInfo(date, {
@@ -603,6 +614,8 @@ export async function employeeView(assignmentId: number, slackUserId: string, cl
     },
     basis,
     summary,
+    bal,
+    pendings,
     ownByDate,
     ownStatus,
     active,
@@ -636,19 +649,68 @@ export async function saveChoiceDraft(assignmentId: number, slackUserId: string,
   return { saved: clean };
 }
 
-/** 서명 화면이 보여 줄 잔여 계산 — 제출 때와 같은 식 */
-export function balanceFor(v: EmployeeView, choices: Choices): { balance: BalanceCheck; added: string[]; removed: string[] } {
+const r2 = (n: number) => Math.round(n * 100) / 100;
+
+/**
+ * 서명 화면이 보여 줄 잔여 계산 — 제출 때와 같은 식.
+ *
+ * **새로 신청하는 날짜마다 그 휴가일 기준으로 판정한다** — 일반 휴가신청과 같은 함수(`leavePoolFor`)다.
+ * 휴가일 전에 발생하는 연차(1년 미만의 월 개근분)는 그날 이미 생겨 있으므로 넣고, 승인 대기와 같은 제출의
+ * 앞선 날짜는 뺀다(날짜순으로 하나씩 쌓는다 — 넘기는 쪽은 뒤 날짜다). 이번에 철회되는 대기는 빼지 않는다.
+ * `judged` 는 날짜별 판정값 — 초과인 날짜의 동의 기록을 이 수치로 새긴다.
+ */
+export function balanceFor(
+  v: EmployeeView,
+  choices: Choices
+): { balance: BalanceCheck; added: string[]; removed: string[]; judged: Map<string, OverdraftCheck> } {
   const inVersion = new Set(v.content.dates);
   const prev = [...v.ownByDate.keys()].filter((d) => inVersion.has(d));
   const diff = diffLeave(prev, leaveDates(choices));
-  const releasing = diff.removed.filter((d) => ["PENDING", "PRE_PENDING"].includes(v.ownByDate.get(d)?.status)).length;
+  const released = diff.removed.map((d) => v.ownByDate.get(d)).filter((r) => r && ["PENDING", "PRE_PENDING"].includes(r.status));
+  const releasing = released.length;
   const infoOf = new Map(v.infos.map((i) => [i.date, i]));
   const adding = diff.added.reduce((a, d) => a + (infoOf.get(d)?.leaveDays ?? 1), 0);
+
+  const releasedIds = new Set(released.map((r: any) => r.id));
+  const stack = v.pendings.filter((p) => !releasedIds.has(p.id)).map((p) => ({ start: p.start, days: p.days }));
+  const judged = new Map<string, OverdraftCheck>();
+  const dates: DateJudgement[] = [];
+  let lastPool = 0;
+  for (const d of diff.added) {
+    const days = infoOf.get(d)?.leaveDays ?? 1;
+    const start = new Date(`${d}T00:00:00Z`);
+    const c = checkAgainstPool({ leaveType: "ANNUAL", days, pool: poolFromBalance(v.bal, start, stack) });
+    judged.set(d, c);
+    dates.push({
+      date: d,
+      days,
+      available: r2(c.remaining - c.pending),
+      after: c.after,
+      overdrawn: c.overdrawn,
+      accrued: c.asOfLeave?.accrued ?? 0,
+      accrualDates: c.asOfLeave?.dates ?? [],
+      ...(c.asOfLeave?.at ? { at: c.asOfLeave.at } : {}),
+    });
+    lastPool = c.remaining;
+    stack.push({ start, days });
+  }
+  // 화면의 「확정 잔여 + 발생 예정」과 판정이 쓴 수치의 차이 = 이미 승인된(아직 쓰지 않은) 휴가가 쓸 몫.
+  // 엔진은 발생 예정분으로 덮이는 휴가를 지금 잔여에서 빼지 않으므로(awaitingUsed) 따로 적어야 셈이 맞는다
+  const lastDate = dates[dates.length - 1];
+  const reserved = lastDate ? r2(v.balance.remaining + lastDate.accrued - lastPool) : 0;
   return {
-    balance: checkBalance({ remaining: v.balance.remaining, pending: v.balance.pending, adding, releasing }),
+    balance: checkBalance({ remaining: v.balance.remaining, pending: v.balance.pending, adding, releasing, dates, reserved }),
     added: diff.added,
     removed: diff.removed,
+    judged,
   };
+}
+
+/** 서명 화면이 보여 준 수치와 제출 시점 수치가 같은가 — 다르면 새 숫자로 다시 서명받는다 */
+function sameShown(shown: number[], b: BalanceCheck): boolean {
+  const now = [b.remaining, b.pending, b.adding, b.releasing, b.after, b.shortage];
+  // 그 전에 열어 둔 화면은 앞의 네 값만 갖고 있다 — 있는 만큼만 견준다
+  return shown.every((x, i) => i >= now.length || x === now[i]);
 }
 
 export type SubmitOutcome =
@@ -657,6 +719,8 @@ export type SubmitOutcome =
   | { status: "MISSING"; dates: string[] }
   | { status: "NOT_SELECTABLE"; dates: { date: string; reason: string }[] }
   | { status: "SHORTAGE"; balance: BalanceCheck }
+  /** 잔여를 넘는 날짜가 있는데 초과사용 급여공제 동의가 없다 — 서명 화면에 동의란을 띄워 다시 받는다 */
+  | { status: "OVERDRAFT_CONSENT"; balance: BalanceCheck }
   | { status: "BALANCE_CHANGED"; balance: BalanceCheck }
   | { status: "NEEDS_SIGNATURE" }
   | { status: "SIGNATURE_INVALID"; reason: string }
@@ -679,6 +743,8 @@ export interface Dispatch {
   preApprover: { id: number; name: string; slackUserId: string | null } | null;
   balance: BalanceCheck;
   summaryLine: string;
+  /** 잔여 초과로 급여공제 동의를 받은 신청 — 작업 이력에 기록 전체를 남긴다 */
+  overdraftRecords: { requestId: number; date: string; after: number; hash: string; record: OverdraftConsentRecord }[];
 }
 
 /**
@@ -692,7 +758,7 @@ export async function submitChoices(args: {
   versionId: number;
   choices: Record<string, string>;
   idempotencyKey: string;
-  signature?: { typedName: string; checks: string[] } | null;
+  signature?: { typedName: string; checks: string[]; overdraftConsent?: boolean } | null;
   shown?: number[] | null;
 }): Promise<SubmitOutcome> {
   const dup = await prisma.vacationSubmission.findUnique({ where: { idempotencyKey: args.idempotencyKey } });
@@ -743,16 +809,13 @@ export async function submitChoices(args: {
           return { status: "SIGNATURE_INVALID", reason: `성명을 정확히 입력해 주세요 (직원 정보의 성명과 같아야 합니다).` } as SubmitOutcome;
       }
 
-      const { balance, added, removed } = balanceFor(v, clean);
-      if (balance.shortage > 0) return { status: "SHORTAGE", balance } as SubmitOutcome;
-      if (
-        args.shown &&
-        (args.shown[0] !== balance.remaining ||
-          args.shown[1] !== balance.pending ||
-          args.shown[2] !== balance.adding ||
-          args.shown[3] !== balance.releasing)
-      )
-        return { status: "BALANCE_CHANGED", balance } as SubmitOutcome;
+      const { balance, added, removed, judged } = balanceFor(v, clean);
+      // 연차 미적용 직원은 관리자가 부여한 잔여 안에서만 — 당겨 쓸 발생분이 없어 동의로 넘길 수 없다(일반 휴가신청과 같다)
+      if (balance.shortage > 0 && !v.summary.eligible) return { status: "SHORTAGE", balance } as SubmitOutcome;
+      if (args.shown && !sameShown(args.shown, balance)) return { status: "BALANCE_CHANGED", balance } as SubmitOutcome;
+      // 휴가일 기준으로도 넘는 날짜가 있으면 **초과분 퇴직월 급여 공제 동의**가 있어야 만든다(막지는 않는다)
+      if (balance.shortage > 0 && !args.signature?.overdraftConsent) return { status: "OVERDRAFT_CONSENT", balance } as SubmitOutcome;
+      const overNotice = balance.overdrafts.length ? overdraftNoticeFor(balance.overdrafts) : null;
 
       const company = await getCompany();
       const seq = (await tx.vacationSubmission.count({ where: { assignmentId: v.assignment.id } })) + 1;
@@ -792,6 +855,8 @@ export async function submitChoices(args: {
         skipped,
         leaveTotal: rows.reduce((a, r) => a + r.days, 0),
         balance: { ...balance, basis: v.basis, scheduled: v.balance.scheduled },
+        // 본인이 서명 화면에서 본 안내문과 체크한 동의 문구 — 원문에 그대로 남긴다
+        overdraft: overNotice ? { notice: overNotice, label: OVERDRAFT_CONSENT_LABEL, dates: balance.overdrafts } : null,
         statement: kind === "LEAVE" ? APPLICATION_STATEMENT : null,
         checks: kind === "LEAVE" ? CHECK_ITEMS.map((c) => ({ label: c.label, checked: true })) : null,
         signature:
@@ -878,8 +943,24 @@ export async function submitChoices(args: {
       const preApprover = preApproverFor(dept?.leaveApprover ?? null, empId);
       const addedIds: number[] = [];
       const reqByDate: Record<string, number> = {};
+      const overdraftRecords: Dispatch["overdraftRecords"] = [];
       for (const d of added) {
         const day = new Date(`${d}T00:00:00Z`);
+        // 휴가일 기준으로도 넘는 날짜 — 일반 휴가신청과 같은 모양의 동의 기록을 신청서에 새긴다(퇴직 정산의 근거)
+        const c = judged.get(d);
+        const over = c?.overdrawn ? c : null;
+        const record = over
+          ? buildConsentRecord({
+              check: over,
+              channel: "SLACK_VACATION",
+              account: args.slackUserId,
+              employee: { id: empId, name: v.employee.name, department: v.employee.department ?? null },
+              leave: { type: "ANNUAL", typeLabel: LEAVE_TYPE_LABEL.ANNUAL ?? "연차", start: day, end: day, days: infoOf.get(d)!.leaveDays },
+              at: now,
+              // 화면의 기울임 표시(_…_)는 서식 기호라 기록에는 걷어 낸다(굵게 * 는 buildConsentRecord 가 걷는다)
+              notice: overNotice ? overNotice.replace(/_/g, "") : undefined,
+            })
+          : null;
         const r = await tx.leaveRequest.create({
           data: {
             employeeId: empId,
@@ -892,10 +973,15 @@ export async function submitChoices(args: {
             source: "VACATION",
             vacationAssignmentId: v.assignment.id,
             vacationSubmissionId: sub.id,
+            overdraftConsentAt: over ? now : null,
+            overdraftAfter: over ? over.after : null,
+            overdraftConsent: record ? JSON.stringify(record) : null,
+            overdraftConsentHash: record ? recordHash(record) : null,
           },
         });
         addedIds.push(r.id);
         reqByDate[d] = r.id;
+        if (record) overdraftRecords.push({ requestId: r.id, date: d, after: over!.after, hash: recordHash(record), record });
       }
       for (const d of leaveDates(clean)) if (!reqByDate[d] && v.ownByDate.get(d)) reqByDate[d] = v.ownByDate.get(d).id;
       await tx.vacationSubmission.update({
@@ -919,7 +1005,10 @@ export async function submitChoices(args: {
         kind === "LEAVE"
           ? `연차 신청 ${leaveDates(clean).map(dayLabel).join(", ")} (${snapshot.leaveTotal}일)` +
             (added.length ? ` · 새로 신청 ${added.length}일` : "") +
-            (removed.length ? ` · 철회·취소 요청 ${removed.length}일` : "")
+            (removed.length ? ` · 철회·취소 요청 ${removed.length}일` : "") +
+            (overdraftRecords.length
+              ? `\n⚠️ 잔여 초과 신청 ${overdraftRecords.map((o) => dayLabel(o.date)).join(", ")} — 퇴직 시 남은 초과분을 퇴직월 급여에서 공제하는 데 동의하셨습니다(동의 내용은 신청서에 함께 기록되었습니다).`
+              : "")
           : `정상근무 ${rows.length}일${removed.length ? ` · 이전 연차 신청 ${removed.length}일 철회·취소 요청` : ""}`;
       return {
         status: "OK",
@@ -941,6 +1030,7 @@ export async function submitChoices(args: {
           preApprover: preApprover ? { id: preApprover.id, name: preApprover.name, slackUserId: preApprover.slackUserId } : null,
           balance,
           summaryLine,
+          overdraftRecords,
         },
       } as SubmitOutcome;
     });
@@ -975,6 +1065,17 @@ export async function dispatchAfterSubmit(d: Dispatch) {
     summary: `${d.employeeName}님이 방학 근무·연차 공고에 제출했습니다 (${d.kind === "LEAVE" ? "연차 신청 포함" : "정상근무"}, ${d.docNo}).`,
     meta: { submissionId: d.submissionId },
   });
+  // 동의는 작업 이력에도 남긴다 — 신청서가 지워져도(입사 취소 등) 무엇에 동의했는지가 남는다(일반 휴가신청과 같다)
+  for (const o of d.overdraftRecords ?? [])
+    await logActivity({
+      action: "LEAVE_OVERDRAFT_CONSENT",
+      actor: "SLACK",
+      actorName: d.employeeName,
+      employeeId: d.employeeId,
+      target: d.employeeName,
+      summary: `${d.employeeName}님이 방학 근무·연차 공고에서 잔여 초과 연차(${o.date} · 승인 시 잔여 ${o.after}일)를 신청하며 퇴직 시 초과분 급여 공제에 동의했습니다.`,
+      meta: { requestId: o.requestId, hash: o.hash, record: o.record, submissionId: d.submissionId },
+    });
 
   if (d.addedRequestIds.length) {
     let pre = d.preApprover;
@@ -990,6 +1091,7 @@ export async function dispatchAfterSubmit(d: Dispatch) {
           dates: d.addedDates,
           remaining: d.balance.remaining,
           after: d.balance.after,
+          notes: approvalNotesFor(d.balance),
           pre: true,
         })
       ).catch(() => null);
@@ -1025,6 +1127,37 @@ export async function dispatchAfterSubmit(d: Dispatch) {
   }
 }
 
+/**
+ * 묶음 카드의 수치 — **지금 기준으로 다시 본다**(중간결재 뒤에 올리는 카드는 제출 때와 시점이 다르다).
+ * 이 묶음의 신청을 날짜순으로 그 휴가일 기준에 비추고(제출 때와 같은 판정), 휴가일 전에 발생하는 연차를
+ * 넣었으면 그 사실을, 초과 동의를 받은 신청이 있으면 그 표시를 줄로 낸다. 「현재 확정 잔여」만 보고
+ * '잔여보다 많이 신청했네?' 하지 않게 하는 것이다.
+ */
+async function groupFigures(emp: any, reqs: any[]) {
+  const bal = await leaveBalanceOf(emp);
+  const pendingAll = await pendingAnnualDays(emp.id, prisma, { before: nextPeriodStart(bal.summary) });
+  const mine = new Set(reqs.map((r) => r.id));
+  const stack = (await pendingAnnualRequests(emp.id)).filter((p) => !mine.has(p.id)).map((p) => ({ start: p.start, days: p.days }));
+  const dates: DateJudgement[] = [];
+  for (const r of reqs) {
+    const c = checkAgainstPool({ leaveType: r.leaveType, days: r.days, pool: poolFromBalance(bal, r.startDate, stack) });
+    dates.push({
+      date: ymdOf(r.startDate),
+      days: r.days,
+      available: r2(c.remaining - c.pending),
+      // 동의를 받은 신청은 그때 새긴 수치를 적는다(그 수치에 동의한 것이다)
+      after: r.overdraftConsentAt && r.overdraftAfter != null ? r.overdraftAfter : c.after,
+      overdrawn: !!r.overdraftConsentAt,
+      accrued: c.asOfLeave?.accrued ?? 0,
+      accrualDates: c.asOfLeave?.dates ?? [],
+    });
+    stack.push({ start: r.startDate, days: r.days });
+  }
+  const mineDays = reqs.reduce((a, r) => a + r.days, 0);
+  const b = checkBalance({ remaining: bal.summary.remaining, pending: Math.max(0, r2(pendingAll - mineDays)), adding: mineDays, releasing: 0, dates });
+  return { remaining: b.remaining, after: b.after, notes: approvalNotesFor(b) };
+}
+
 /** 운영진 승인 채널 카드 (묶음) */
 export async function postGroupApprovalCard(submissionId: number, preApprovedBy: string | null) {
   const channel = process.env.SLACK_APPROVAL_CHANNEL;
@@ -1032,8 +1165,7 @@ export async function postGroupApprovalCard(submissionId: number, preApprovedBy:
   if (!sub || !channel) return false;
   const reqs = await prisma.leaveRequest.findMany({ where: { vacationSubmissionId: submissionId, status: "PENDING" }, orderBy: { startDate: "asc" } });
   if (!reqs.length) return false;
-  const { summary } = await leaveBalanceOf(sub.employee as any);
-  const pending = await pendingAnnualDays(sub.employeeId!, prisma, { before: nextPeriodStart(summary) });
+  const fig = await groupFigures(sub.employee as any, reqs);
   const res: any = await postMessage(
     channel,
     `연차 신청: ${sub.employee?.name} ${reqs.length}일 (방학 근무·연차)`,
@@ -1043,8 +1175,9 @@ export async function postGroupApprovalCard(submissionId: number, preApprovedBy:
       dept: sub.employee?.department ?? "",
       docNo: sub.docNo,
       dates: reqs.map((r) => ymdOf(r.startDate)),
-      remaining: summary.remaining,
-      after: Math.round((summary.remaining - pending) * 100) / 100,
+      remaining: fig.remaining,
+      after: fig.after,
+      notes: fig.notes,
       preApprovedBy,
     })
   ).catch(() => null);

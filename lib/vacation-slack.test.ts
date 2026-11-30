@@ -13,8 +13,9 @@ import {
   readSignValues,
   receiptDmBlocks,
   signModalView,
+  signViewHasOverdraft,
 } from "./vacation-slack";
-import { CHECK_ITEMS, dateInfo, type DateInfo } from "./vacation";
+import { approvalNotesFor, CHECK_ITEMS, dateInfo, type DateInfo } from "./vacation";
 import { signDocToken, verifyDocToken, DOC_TOKEN_TTL_SEC } from "./vacation-token";
 
 const head = {
@@ -108,7 +109,7 @@ describe("서명 모달", () => {
         { label: "12/28 (월)", hours: null, choice: "WORK", days: 0 },
         { label: "12/29 (화)", hours: null, choice: "LEAVE", days: 1 },
       ],
-      balance: { remaining: 5, pending: 0, adding: 1, releasing: 0, after: 4, shortage: 0 },
+      balance: { remaining: 5, pending: 0, adding: 1, releasing: 0, after: 4, shortage: 0, accruing: 0, accrualDates: [], overdrafts: [] },
       basis: "입사일 기준",
       supersedesDocNo: null,
     },
@@ -124,13 +125,96 @@ describe("서명 모달", () => {
   });
   it("서명 화면이 보여 준 잔여를 함께 싣는다 (제출 때 재검증)", () => {
     const meta = JSON.parse(v.private_metadata);
-    expect(meta.s).toEqual([5, 0, 1, 0]);
+    expect(meta.s).toEqual([5, 0, 1, 0, 4, 0]);
     expect(meta.c["2026-12-29"]).toBe("LEAVE");
   });
   it("모두 체크해야 통과", () => {
     expect(allChecked(["c1", "c2"])).toBe(false);
     expect(allChecked(["c1", "c2", "c3"])).toBe(true);
-    expect(readSignValues({ state: { values: { checks: { v: { selected_options: [{ value: "c1" }] } }, signed_name: { v: { value: " 가상직원 " } } } } })).toEqual({ checks: ["c1"], signedName: "가상직원" });
+    expect(readSignValues({ state: { values: { checks: { v: { selected_options: [{ value: "c1" }] } }, signed_name: { v: { value: " 가상직원 " } } } } })).toEqual({ checks: ["c1"], signedName: "가상직원", overdraftConsent: false });
+  });
+  it("초과가 없으면 급여공제 동의란이 없다 — 예전 화면 그대로", () => {
+    expect(v.blocks.find((b: any) => b.block_id === "overdraft")).toBeUndefined();
+    expect(signViewHasOverdraft(v)).toBe(false);
+    expect(JSON.stringify(v.blocks)).not.toContain("퇴직월 급여");
+  });
+});
+
+describe("서명 모달 — 휴가일 기준 판정과 초과사용 동의", () => {
+  const preview = (balance: any) => ({
+    companyName: "가상학원",
+    employeeName: "가상직원",
+    department: "교육운영팀",
+    head,
+    condition: null,
+    rows: [{ label: "12/24 (목)", hours: null, choice: "LEAVE", days: 1 }],
+    balance,
+    basis: "입사일 기준",
+    supersedesDocNo: null,
+  });
+
+  it("휴가일 전에 발생하는 연차를 넣었으면 그 근거를 수치 줄에 적고, 경고·동의란은 없다", () => {
+    // 잔여 0.5일 · 12/23 에 1일 발생 · 12/24 연차 1일 → 예상 잔여 0.5일
+    const view = signModalView({
+      assignmentId: 7,
+      versionId: 3,
+      choices: { "2026-12-24": "LEAVE" },
+      preview: preview({ remaining: 0.5, pending: 0, adding: 1, releasing: 0, after: 0.5, shortage: 0, accruing: 1, accrualDates: ["2026-12-23"], overdrafts: [] }),
+    });
+    const t = JSON.stringify(view.blocks);
+    expect(t).toContain("휴가일 전 발생 예정 1일(2026-12-23)");
+    expect(t).toContain("모두 승인 시 예상 잔여 *0.5일*");
+    expect(t).not.toContain("초과한 신청");
+    expect(signViewHasOverdraft(view)).toBe(false);
+    expect(JSON.parse(view.private_metadata).s).toEqual([0.5, 0, 1, 0, 0.5, 0]);
+  });
+
+  it("휴가일 기준으로도 넘으면 막지 않고 안내와 동의란을 띄운다 — 미리 체크해 두지 않는다", () => {
+    const row = { date: "2026-12-28", days: 1, available: 0.5, after: -0.5, overdrawn: true, accrued: 1, accrualDates: ["2026-12-23"] };
+    const view = signModalView({
+      assignmentId: 7,
+      versionId: 3,
+      choices: { "2026-12-24": "LEAVE", "2026-12-28": "LEAVE" },
+      preview: preview({ remaining: 0.5, pending: 0, adding: 2, releasing: 0, after: -0.5, shortage: 0.5, accruing: 1, accrualDates: ["2026-12-23"], overdrafts: [row] }),
+    });
+    const t = JSON.stringify(view.blocks);
+    expect(t).toContain("사용할 수 있는 연차를 초과한 신청이 있습니다");
+    expect(t).toContain("퇴직월 급여에서 공제");
+    expect(t).toContain("정상근무를 선택한 날짜에는 이 동의가 필요하지 않습니다");
+    const box = view.blocks.find((b: any) => b.block_id === "overdraft");
+    expect(box.optional).toBe(true); // 필수로 두면 슬랙 기본 문구만 떠서 왜 막혔는지 모른다 — 서버가 검사한다
+    expect(box.element.options).toHaveLength(1);
+    expect(box.element.options[0].text.text.length).toBeLessThanOrEqual(75);
+    expect(box.element.initial_options).toBeUndefined();
+    expect(signViewHasOverdraft(view)).toBe(true);
+    // 동의란은 확인 항목·성명 입력보다 앞에 온다(무엇에 서명하는지 먼저 읽는다)
+    const idx = (id: string) => view.blocks.findIndex((b: any) => b.block_id === id);
+    expect(idx("overdraft")).toBeLessThan(idx("checks"));
+  });
+
+  it("동의 체크를 읽는다", () => {
+    const values = (agree: boolean) => ({
+      state: { values: { checks: { v: { selected_options: [] } }, signed_name: { v: { value: "" } }, overdraft: { v: { selected_options: agree ? [{ value: "agree" }] : [] } } } },
+    });
+    expect(readSignValues(values(true)).overdraftConsent).toBe(true);
+    expect(readSignValues(values(false)).overdraftConsent).toBe(false);
+  });
+
+  it("결재 카드 — 휴가일 전에 발생하는 연차를 넣었다는 것과 초과 신청(동의 받음)을 줄로 적는다", () => {
+    const row = { date: "2026-12-28", days: 1, available: 0.5, after: -0.5, overdrawn: true, accrued: 1, accrualDates: ["2026-12-23"] };
+    const notes = approvalNotesFor({ accruing: 1, accrualDates: ["2026-12-23"], overdrafts: [row] });
+    expect(notes[0]).toContain("2026-12-23 발생 예정 1일");
+    // 넘는 날짜가 있으면 '초과 사용이 아니다' 를 나란히 적지 않는다 — 바로 아래 줄과 어긋나 보인다
+    expect(notes[0]).not.toContain("초과 사용이 아닙니다");
+    expect(approvalNotesFor({ accruing: 1, accrualDates: ["2026-12-23"], overdrafts: [] })[0]).toContain("초과 사용이 아닙니다");
+    expect(notes[1]).toContain("잔여 초과 신청 포함");
+    expect(notes[1]).toContain("신청자가 퇴직 시 초과분 급여 공제에 동의함");
+    const blocks = groupApprovalBlocks({ submissionId: 5, name: "가상직원", dept: "교육운영팀", docNo: "VW-1-1-1", dates: ["2026-12-24", "2026-12-28"], remaining: 0.5, after: -0.5, notes });
+    expect(JSON.stringify(blocks)).toContain("잔여 초과 신청 포함");
+    // 줄이 없으면 카드는 예전 그대로다
+    expect(approvalNotesFor({ accruing: 0, accrualDates: [], overdrafts: [] })).toEqual([]);
+    const plain = groupApprovalBlocks({ submissionId: 5, name: "가상직원", dept: "교육운영팀", docNo: "VW-1-1-1", dates: ["2026-12-24"], remaining: 5, after: 4 });
+    expect(plain).toHaveLength(4);
   });
 });
 

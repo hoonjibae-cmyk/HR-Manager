@@ -702,6 +702,8 @@ export interface LeaveModalContext {
     upfront?: boolean;
     /** 양식을 열 때: 이 날짜부터의 휴가는 새로 발생하는 연차에서 빠져 동의가 필요 없다 (YYYY-MM-DD) */
     nextPeriodFrom?: string | null;
+    /** 1년 미만 — 다음 월 개근분 발생일. 그 뒤 날짜의 휴가는 그 연차를 넣어 판정한다고 알린다 */
+    nextAccrualFrom?: string | null;
   };
   /** 다시 그릴 때 사용자가 이미 적은 값 */
   prefill?: Partial<LeaveModalValues>;
@@ -748,6 +750,7 @@ function overdraftConsentBlocks(ctx: LeaveModalContext): any[] {
         text: overdraftNoticeText(ctx.overdraft.check, {
           upfront: ctx.overdraft.upfront,
           nextPeriodFrom: ctx.overdraft.nextPeriodFrom,
+          nextAccrualFrom: ctx.overdraft.nextAccrualFrom,
         }),
       },
     },

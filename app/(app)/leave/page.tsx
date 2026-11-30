@@ -117,6 +117,7 @@ export default async function LeavePage({
     used: s.period.used,
     remaining: s.period.remaining,
     priorOverdraft: s.period.priorOverdraft,
+    awaiting: s.awaitingUsed,
     compGranted: c.granted,
     compUsed: c.used,
     compRemaining: c.remaining,
@@ -127,11 +128,11 @@ export default async function LeavePage({
   // 승인 대기 가운데 **다음 연차기간의 연차를 쓰는 신청**을 가려 표시한다 — 현재 잔여만 보면 '잔여도 없는데
   // 초과 표시도 없는 신청' 으로 보인다. 판정은 신청 때와 같은 순수 함수다(lib/leave-overdraft.ts).
   const rowByEmp = new Map(rows.map((r) => [r.e.id, r]));
-  const nextOf = (r: (typeof pending)[number]) => {
+  const judgeOf = (r: (typeof pending)[number]) => {
     if (!affectsAnnualBalance(r.leaveType) || r.overdraftConsentAt) return null;
     const row = rowByEmp.get(r.employeeId);
     if (!row) return null;
-    const c = checkAgainstPool({
+    return checkAgainstPool({
       leaveType: r.leaveType,
       days: r.days,
       pool: leavePoolFor({
@@ -139,7 +140,8 @@ export default async function LeavePage({
         hireDate: row.e.hireDate,
         now: row.asOf,
         eligible: row.s.eligible,
-        remaining: row.s.remaining,
+        // 판정은 '승인된 휴가를 모두 뺀 값' 에서 시작한다 — 엔진이 발생 예정분으로 덮어 둔 몫(awaitingUsed)을 뺀다
+        remaining: row.s.remaining - row.s.awaitingUsed,
         scheduled: row.s.period.scheduled,
         futureUses: (txnByEmp[r.employeeId] ?? [])
           .filter((t) => (t.type === "USE" || t.type === "PAYOUT") && (t.category ?? "STATUTORY") !== "COMP")
@@ -151,7 +153,17 @@ export default async function LeavePage({
           .map((o) => ({ start: o.startDate, days: o.days })),
       }),
     });
-    return c.next ? { start: c.next.start, grant: c.next.grant, after: c.after } : null;
+  };
+  const noteOf = (r: (typeof pending)[number]) => {
+    const c = judgeOf(r);
+    return {
+      next: c?.next ? { start: c.next.start, grant: c.next.grant, after: c.after } : null,
+      // 1년 미만 — 휴가일 전에 발생하는 월 개근분을 넣어 판정한 신청. 현재 잔여보다 많아도 초과가 아닐 수 있다
+      accrual:
+        c && !c.next && c.asOfLeave && c.asOfLeave.accrued > 0
+          ? { dates: c.asOfLeave.dates, accrued: c.asOfLeave.accrued, after: c.after, at: c.asOfLeave.at ?? null }
+          : null,
+    };
   };
 
   const serializedReqs = pending.map((r) => ({
@@ -169,7 +181,7 @@ export default async function LeavePage({
     overdraftNextStart: r.overdraftConsentAt
       ? parseConsentRecord(r.overdraftConsent)?.figures.next?.start ?? null
       : null,
-    next: nextOf(r),
+    ...noteOf(r),
     employee: { name: r.employee.name, department: r.employee.department },
   }));
 

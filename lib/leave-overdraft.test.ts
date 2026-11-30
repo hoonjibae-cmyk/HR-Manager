@@ -15,8 +15,11 @@ import {
   nextPeriodLine,
   nextPeriodShortNote,
   legacyNextPeriodNote,
+  asOfLeaveLine,
+  asOfLeaveBasisText,
 } from "./leave-overdraft";
 import { recordHash } from "./vacation-hash";
+import { summarizeLeave, type LeaveTxn } from "./leave";
 import {
   leaveModalView,
   readLeaveModal,
@@ -574,3 +577,277 @@ describe("다음 연차기간의 연차를 쓰는 신청 — 슬랙 카드·양�
   });
 });
 
+
+describe("1년 미만 — 휴가일 전에 발생하는 월 개근 연차를 센다 (발생일 뒤의 휴가는 초과 사용이 아니다)", () => {
+  // 2026-11 실제로 겪은 것(날짜·이름을 옮긴 가상 직원): 잔여 0.5일인 1년 미만 직원이 12/23 에 연차 1일이 더
+  // 발생하는데, 12/24 휴가를 지금 잔여(0.5일)로만 판정해 막았다. 휴가일에는 그 1일이 이미 생겨 있다.
+  const d = (s: string) => new Date(`${s}T00:00:00Z`);
+  const hire = d("2026-07-23"); // 매월 23일에 1일씩 — 8/23·9/23·10/23·11/23 발생, 다음은 12/23·1/23 …
+  const now = new Date("2026-11-30T05:00:00Z");
+  const base = { hireDate: hire, now, eligible: true, remaining: 0.5, scheduled: 7, futureUses: [], pendings: [] };
+  const judge = (pool: ReturnType<typeof leavePoolFor>, days = 1) => checkAgainstPool({ leaveType: "ANNUAL", days, pool });
+
+  it("**발생일 다음 날의 휴가** — 잔여 0.5 + 12/23 발생 1일 = 1.5일에서 1일, 초과가 아니다", () => {
+    const pool = leavePoolFor({ ...base, start: d("2026-12-24") });
+    expect(pool).toEqual({
+      scope: "CURRENT",
+      remaining: 1.5,
+      pending: 0,
+      asOfLeave: { accrued: 1, dates: ["2026-12-23"], later: 0 },
+    });
+    expect(judge(pool)).toMatchObject({ overdrawn: false, after: 0.5, asOfLeave: { accrued: 1 } });
+  });
+
+  it("발생일 당일의 휴가도 그날 생긴 연차를 쓴다", () => {
+    expect(leavePoolFor({ ...base, start: d("2026-12-23") }).remaining).toBe(1.5);
+  });
+
+  it("발생일 전날의 휴가는 세지 않는다 — 예전처럼 지금 잔여로 판정(초과)", () => {
+    const pool = leavePoolFor({ ...base, start: d("2026-12-22") });
+    expect(pool).toEqual({ scope: "CURRENT", remaining: 0.5, pending: 0 });
+    expect(judge(pool)).toMatchObject({ overdrawn: true, after: -0.5 });
+    expect(judge(pool).asOfLeave).toBeUndefined();
+  });
+
+  it("휴가일까지 발생하는 것을 모두 센다 — 1/25 휴가면 12/23·1/23 두 번", () => {
+    const pool = leavePoolFor({ ...base, start: d("2027-01-25") });
+    expect(pool).toMatchObject({ remaining: 2.5, asOfLeave: { accrued: 2, dates: ["2026-12-23", "2027-01-23"] } });
+  });
+
+  it("이미 지난 날짜의 신청은 지금 잔여로 본다(발생분은 벌써 잔여에 들어 있다)", () => {
+    expect(leavePoolFor({ ...base, start: d("2026-11-20") })).toEqual({ scope: "CURRENT", remaining: 0.5, pending: 0 });
+  });
+
+  it("그 뒤 날짜의 승인 대기가 같은 발생분을 쓰면 초과다 — 12/24 를 넣으면 12/26 대기분이 모자란다", () => {
+    const pool = leavePoolFor({ ...base, start: d("2026-12-24"), pendings: [{ start: d("2026-12-26"), days: 1 }] });
+    expect(pool).toMatchObject({ remaining: 1.5, pending: 1 });
+    // 가장 빠듯한 시점이 이 휴가일이 아니라 뒤에 잡힌 12/26 이다 — 어느 날짜 기준인지 밝힌다
+    expect(pool.asOfLeave).toEqual({ accrued: 1, dates: ["2026-12-23"], later: 0, at: "2026-12-26" });
+    const c = judge(pool);
+    expect(c).toMatchObject({ overdrawn: true, after: -0.5 });
+    expect(overdraftNoticeText(c)).toContain("이미 잡혀 있는 2026-12-26 휴가 기준 사용 가능 *1.5일*");
+    expect(overdraftNoticeText(c)).not.toContain("휴가일 기준 사용 가능");
+  });
+
+  it("그 뒤 날짜의 승인 대기가 더 나중 발생분으로 덮이면 초과가 아니다 — 1/25 대기분은 1/23 발생분을 쓴다", () => {
+    const pool = leavePoolFor({ ...base, start: d("2026-12-24"), pendings: [{ start: d("2027-01-25"), days: 1 }] });
+    expect(judge(pool)).toMatchObject({ overdrawn: false, after: 0.5 });
+    // 같은 값이면 휴가일 쪽 수치를 낸다 — 넣은 발생분이 모두 '휴가일 전' 의 것이라 문구가 사실과 맞는다
+    expect(pool).toEqual({ scope: "CURRENT", remaining: 1.5, pending: 0, asOfLeave: { accrued: 1, dates: ["2026-12-23"], later: 0 } });
+  });
+
+  it("휴가일 전의 승인 대기는 그대로 뺀다", () => {
+    const pool = leavePoolFor({ ...base, start: d("2026-12-24"), pendings: [{ start: d("2026-12-10"), days: 1 }] });
+    expect(pool).toMatchObject({ remaining: 1.5, pending: 1 });
+    expect(judge(pool)).toMatchObject({ overdrawn: true, after: -0.5 });
+  });
+
+  it("나중 날짜로 이미 승인된 휴가가 나중 발생분으로 덮이면 그 몫은 되돌려 본다 — 1/25 승인분", () => {
+    // 승인된 휴가를 모두 뺀 값 −0.5 = 0.5 − (1/25 승인 1일). 그 1일은 1/23 발생분이 덮는다 → 12/24 휴가는 12/23 발생분으로 충분하다
+    const pool = leavePoolFor({ ...base, remaining: -0.5, start: d("2026-12-24"), futureUses: [{ date: d("2027-01-25"), days: 1 }] });
+    expect(judge(pool)).toMatchObject({ overdrawn: false, after: 0.5 });
+    expect(pool.asOfLeave).toEqual({ accrued: 1, dates: ["2026-12-23"], later: 1 });
+    expect(asOfLeaveBasisText(pool.asOfLeave!)).toBe(
+      " (2026-12-23 발생 예정 1일 포함 · 그 뒤 날짜로 이미 승인된 1일은 아직 쓰지 않은 것이라 빼지 않음)"
+    );
+  });
+
+  it("나중 날짜로 이미 승인된 휴가가 같은 발생분을 쓰고 있으면 초과다 — 12/26 승인분", () => {
+    const pool = leavePoolFor({ ...base, remaining: -0.5, start: d("2026-12-24"), futureUses: [{ date: d("2026-12-26"), days: 1 }] });
+    expect(judge(pool)).toMatchObject({ overdrawn: true, after: -0.5 });
+    expect(pool.asOfLeave?.at).toBe("2026-12-26");
+  });
+
+  it("**이미 승인된 발생일 뒤 휴가가 있어도 그 전에 지금 잔여를 쓸 수 있다** — 12/24 승인(12/23 발생분이 덮음) 뒤 12/10 에 0.5일", () => {
+    // 엔진: 잔여 0.5 · 발생 예정분으로 덮이는 1일(awaitingUsed) → 판정에는 0.5 − 1 = −0.5 가 넘어온다
+    const pool = leavePoolFor({ ...base, remaining: -0.5, start: d("2026-12-10"), futureUses: [{ date: d("2026-12-24"), days: 1 }] });
+    expect(pool).toMatchObject({ remaining: 0.5, pending: 0 });
+    expect(judge(pool, 0.5)).toMatchObject({ overdrawn: false, after: 0 });
+    // 1일이면 그날 가진 것(0.5일)을 넘는다
+    expect(judge(pool, 1)).toMatchObject({ overdrawn: true, after: -0.5 });
+  });
+
+  it("발생 전 날짜의 휴가는 나중 발생분으로 덮이지 않는다 — 12/20 은 그날 가진 0.5일뿐", () => {
+    const pool = leavePoolFor({ ...base, remaining: -0.5, start: d("2026-12-20"), futureUses: [{ date: d("2027-01-25"), days: 1 }] });
+    // 그날 기준: −0.5 + (1/25 승인분 1일 되돌림) = 0.5 → 1일 신청이면 −0.5
+    expect(pool).toMatchObject({ remaining: 0.5, pending: 0, asOfLeave: { accrued: 0, later: 1 } });
+    expect(judge(pool)).toMatchObject({ overdrawn: true, after: -0.5 });
+  });
+
+  it("1년을 넘긴 직원은 한 글자도 달라지지 않는다 — 월 개근분이 없다", () => {
+    const y2 = d("2024-12-15");
+    const pool = leavePoolFor({
+      hireDate: y2,
+      now: new Date("2026-11-27T09:51:21Z"),
+      eligible: true,
+      remaining: 3,
+      start: d("2026-12-01"),
+      futureUses: [{ date: d("2026-12-10"), days: 1 }],
+      pendings: [{ start: d("2026-12-05"), days: 1 }, { start: d("2026-11-28"), days: 0.5 }],
+    });
+    expect(pool).toEqual({ scope: "CURRENT", remaining: 3, pending: 1.5 });
+  });
+
+  it("연차 미적용 직원은 발생 예정분이 없다", () => {
+    expect(leavePoolFor({ ...base, eligible: false, start: d("2026-12-24") })).toEqual({ scope: "CURRENT", remaining: 0.5, pending: 0 });
+  });
+
+  it("마지막 달(더 발생할 월 개근분이 없음)은 예전과 같다", () => {
+    const last = d("2025-12-10"); // 11/10 에 11번째가 발생 — 기념일(12/10) 전에 더 없다
+    expect(leavePoolFor({ ...base, hireDate: last, scheduled: 0, start: d("2026-12-05") })).toEqual({ scope: "CURRENT", remaining: 0.5, pending: 0 });
+  });
+
+  describe("알림·안내", () => {
+    const covered = judge(leavePoolFor({ ...base, start: d("2026-12-24") }));
+    const over = judge(leavePoolFor({ ...base, start: d("2026-12-24") }), 2);
+
+    it("초과가 아니면 신청자에게 띄울 경고가 없다", () => {
+      expect(covered.overdrawn).toBe(false);
+      expect(nextPeriodNoticeText(covered)).toBeNull();
+    });
+
+    it("승인 카드용 한 줄 — 현재 잔여(0.5일)보다 많은 신청이 왜 초과가 아닌지", () => {
+      const line = asOfLeaveLine(covered)!;
+      expect(line).toContain("2026-12-23 발생 예정 1일");
+      expect(line).toContain("휴가일 기준 잔여 0.5일");
+      expect(line).toContain("초과 사용 아님");
+    });
+
+    it("발생 예정분이 들지 않은 신청에는 줄이 없다", () => {
+      expect(asOfLeaveLine(judge(leavePoolFor({ ...base, start: d("2026-12-22") })))).toBeNull();
+      expect(asOfLeaveLine(checkOverdraft({ leaveType: "ANNUAL", remaining: 3, pending: 0, days: 1 }))).toBeNull();
+    });
+
+    it("그래도 넘는 신청 — 접수 때는 동의 절차라 줄이 없고, 이미 접수된 것을 다시 비출 때는 사실대로 적는다", () => {
+      expect(over).toMatchObject({ overdrawn: true, after: -0.5 });
+      expect(asOfLeaveLine(over)).toBeNull();
+      expect(asOfLeaveLine(over, { existing: true })).toContain("확인이 필요합니다");
+    });
+
+    it("초과 안내문 — 휴가일 기준 수치이고 발생 예정분을 넣었음을 밝힌다", () => {
+      const t = overdraftNoticeText(over);
+      expect(t).toContain("휴가일 기준 사용 가능 *1.5일*");
+      expect(t).toContain("2026-12-23 발생 예정 1일 포함");
+      expect(t).toContain("이번 신청 2일 → *신청 후 -0.5일*");
+      expect(t).toContain("퇴직월 급여에서 공제");
+    });
+
+    it("동의 기록에 판정 기준(휴가일 기준·발생 예정분)을 함께 새긴다 — 문서에도 실린다", () => {
+      const rec = buildConsentRecord({
+        check: over,
+        channel: "SLACK_MODAL",
+        account: "U0VIRTUAL",
+        employee: { id: 1, name: "가상직원", department: "가상팀" },
+        leave: { type: "ANNUAL", typeLabel: "연차", start: d("2026-12-24"), end: d("2026-12-28"), days: 2 },
+        at: new Date("2026-11-30T05:00:00Z"),
+      });
+      expect(rec.figures).toEqual({ remaining: 1.5, pending: 0, days: 2, after: -0.5, asOfLeave: { accrued: 1, dates: ["2026-12-23"], later: 0 } });
+      const html = consentRecordHtml({ companyName: "가상학원", requestId: 9, status: "승인 대기", record: rec, hash: recordHash(rec), printedAt: new Date("2026-12-01T00:00:00Z") });
+      expect(html).toContain("휴가일 기준 사용 가능");
+      expect(html).toContain("2026-12-23 발생 예정 1일 포함");
+    });
+
+    it("양식을 열 때의 안내 — 다음 발생일 뒤의 휴가는 그 연차를 넣어 판정한다고 미리 알린다(1년 미만)", () => {
+      const zero = checkOverdraft({ leaveType: "ANNUAL", remaining: 0, pending: 0, days: 0 });
+      const t = overdraftNoticeText(zero, { upfront: true, nextPeriodFrom: "2027-07-23", nextAccrualFrom: "2026-12-23" });
+      expect(t).toContain("*2026-12-23* 에 연차가 새로 발생합니다");
+      expect(t).toContain("동의 없이 그대로 제출");
+      // 다음 기간 안내보다 앞에 온다(가까운 날짜부터)
+      expect(t.indexOf("2026-12-23")).toBeLessThan(t.indexOf("2027-07-23 이후 날짜"));
+      // 발생 예정분이 없으면(1년 이상·마지막 달) 그 줄이 없다 — 예전 문구 그대로
+      const old = overdraftNoticeText(zero, { upfront: true, nextPeriodFrom: "2027-07-23" });
+      expect(old).not.toContain("연차가 새로 발생합니다");
+      expect(overdraftNoticeText(zero, { upfront: true, nextPeriodFrom: "2027-07-23", nextAccrualFrom: null })).toBe(old);
+      // 제출 때 다시 그리는 안내(날짜를 아는 상태)에는 붙지 않는다
+      expect(overdraftNoticeText(over, { nextAccrualFrom: "2026-12-23" })).not.toContain("연차가 새로 발생합니다");
+    });
+
+    it("발생 예정분이 없는 기록은 예전 모양 그대로다(키가 없다)", () => {
+      const rec = buildConsentRecord({
+        check: checkOverdraft({ leaveType: "ANNUAL", remaining: 0, pending: 0, days: 1 }),
+        channel: "SLACK_MODAL",
+        account: null,
+        employee: { id: 1, name: "가상직원", department: null },
+        leave: { type: "ANNUAL", typeLabel: "연차", start: d("2026-12-01"), end: d("2026-12-01"), days: 1 },
+        at: new Date("2026-11-30T05:00:00Z"),
+      });
+      expect(Object.keys(rec.figures)).toEqual(["remaining", "pending", "days", "after"]);
+    });
+  });
+});
+
+describe("판정과 엔진이 같은 답을 낸다 — 1년 미만 무작위 사례 (leavePoolFor ↔ summarizeLeave)", () => {
+  // 판정(순수 함수)과 엔진(원장 배분)은 따로 짠 코드다. 판정이 '초과가 아니다' 라고 한 신청을 승인했더니
+  // 엔진이 초과사용으로 세면 — 또는 그 반대면 — 동의 없이 받은 신청이 화면에서 「초과사용」으로 뜬다.
+  const DAY = 86400000;
+  const d0 = (s: string) => new Date(`${s}T00:00:00Z`);
+  function rng(seed: number) {
+    let a = seed >>> 0;
+    return () => {
+      a = (a + 0x6d2b79f5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  const pick = <T,>(r: () => number, xs: T[]) => xs[Math.floor(r() * xs.length)];
+
+  it("초과가 아니라고 판정한 신청은 엔진의 초과사용을 늘리지 않고, 초과라고 판정한 신청은 늘린다 (600가지)", () => {
+    const r = rng(20261130);
+    let covered = 0;
+    let over = 0;
+    let usedAccrual = 0;
+    for (let n = 0; n < 600; n++) {
+      const hire = new Date(d0("2026-01-01").getTime() + Math.floor(r() * 200) * DAY);
+      const end = d0(`${hire.getUTCFullYear() + 1}-${String(hire.getUTCMonth() + 1).padStart(2, "0")}-${String(hire.getUTCDate()).padStart(2, "0")}`).getTime();
+      const span = 20 + Math.floor(r() * 320);
+      const now = new Date(hire.getTime() + span * DAY + 5 * 3600 * 1000); // 낮 시각 — 오늘 날짜의 사용은 '이미 쓴 것'
+      const txns: LeaveTxn[] = [];
+      const pastN = Math.floor(r() * 6);
+      for (let i = 0; i < pastN; i++)
+        txns.push({ date: new Date(hire.getTime() + Math.floor(r() * (span + 1)) * DAY), days: -pick(r, [0.5, 1, 1, 2]), type: "USE" });
+      const futN = Math.floor(r() * 4);
+      for (let i = 0; i < futN; i++) {
+        const t = hire.getTime() + (span + 1 + Math.floor(r() * 120)) * DAY;
+        if (t < end) txns.push({ date: new Date(t), days: -pick(r, [0.5, 1, 1, 2]), type: "USE" });
+      }
+      const startT = hire.getTime() + (span - 3 + Math.floor(r() * 150)) * DAY;
+      if (startT >= end) continue; // 다음 기간의 신청은 다른 판정이다
+      const start = new Date(startT);
+      const days = pick(r, [0.5, 1, 1, 2]);
+
+      const before = summarizeLeave(hire, now, txns);
+      const pool = leavePoolFor({
+        start,
+        hireDate: hire,
+        now,
+        eligible: true,
+        remaining: before.remaining - before.awaitingUsed,
+        scheduled: before.period.scheduled,
+        futureUses: txns.map((t) => ({ date: t.date, days: t.days })),
+        pendings: [],
+      });
+      const c = checkAgainstPool({ leaveType: "ANNUAL", days, pool });
+      const after = summarizeLeave(hire, now, [...txns, { date: start, days: -days, type: "USE" }]);
+      const delta = Math.round((after.overdrawn - before.overdrawn) * 100) / 100;
+      const at = `#${n} 입사 ${hire.toISOString().slice(0, 10)} 지금 ${now.toISOString().slice(0, 10)} 휴가 ${start.toISOString().slice(0, 10)} ${days}일`;
+      if (c.overdrawn) {
+        over++;
+        expect(delta, at).toBeGreaterThan(0);
+      } else {
+        covered++;
+        expect(delta, at).toBe(0);
+        if (c.asOfLeave?.accrued) usedAccrual++;
+        // 초과가 아닌 신청을 넣은 뒤에도 '승인된 휴가를 모두 뺀 값' 은 한 식으로 이어진다
+        expect(Math.round((after.remaining - after.awaitingUsed) * 100) / 100, at).toBe(
+          Math.round((before.remaining - before.awaitingUsed - days) * 100) / 100
+        );
+      }
+    }
+    // 두 갈래와 '발생 예정분으로 덮인' 경우가 모두 충분히 섞여 있어야 뜻이 있다
+    expect(covered).toBeGreaterThan(100);
+    expect(over).toBeGreaterThan(100);
+    expect(usedAccrual).toBeGreaterThan(30);
+  });
+});

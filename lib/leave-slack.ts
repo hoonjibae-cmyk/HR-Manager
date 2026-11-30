@@ -25,6 +25,7 @@ import {
   checkOverdraft,
   leavePoolFor,
   nextPeriodLine,
+  asOfLeaveLine,
   parseConsentRecord,
   OVERDRAFT_CONSENT_REQUIRED,
   type ConsentChannel,
@@ -200,6 +201,11 @@ export function leaveBalanceText(
     lines.push(
       `• 다음 연차기간(${ymd(nextPeriodStart(summary))}~) 날짜로 승인된 연차 ${summary.deferredUsed}일은 그날 새로 발생하는 연차에서 차감됩니다.`
     );
+  // 발생일 뒤 날짜로 미리 승인된 휴가(1년 미만) — 그 휴가일 전에 발생하는 연차가 덮는다. 사용·잔여에 아직 없으니 따로 적는다
+  if (summary.awaitingUsed > 0)
+    lines.push(
+      `• 승인된 휴가 중 ${summary.awaitingUsed}일은 그 휴가일 전에 발생하는 연차에서 차감됩니다 — 위 사용·잔여에는 아직 들어 있지 않습니다.`
+    );
   if (p.scheduled > 0) lines.push(`• 앞으로 ${p.scheduled}일 더 발생 예정 (매월 개근 시 1일씩)`);
   lines.push(`• 사용기한 ${ymd(p.end)} — 이 날짜까지 쓰지 않은 연차는 소멸됩니다.`);
   if (summary.nextGrantDate)
@@ -255,17 +261,17 @@ export async function pendingAnnualRequests(
      */
     beforeId?: number;
   } = {}
-): Promise<{ start: Date; days: number }[]> {
-  const rows: { startDate: Date; days: number }[] = await client.leaveRequest.findMany({
+): Promise<{ id: number; start: Date; days: number }[]> {
+  const rows: { id: number; startDate: Date; days: number }[] = await client.leaveRequest.findMany({
     where: {
       employeeId,
       status: { in: ["PRE_PENDING", "PENDING"] },
       leaveType: { in: [...OVERDRAFT_TYPES] },
       ...(opts.beforeId ? { id: { lt: opts.beforeId } } : {}),
     },
-    select: { startDate: true, days: true },
+    select: { id: true, startDate: true, days: true },
   });
-  return rows.map((r) => ({ start: r.startDate, days: r.days }));
+  return rows.map((r) => ({ id: r.id, start: r.startDate, days: r.days }));
 }
 
 /** 다음 연차기간의 첫날(다음 입사기념일) — 이 날짜부터의 휴가는 새로 발생하는 연차에서 빠진다 */
@@ -287,7 +293,9 @@ export function poolFromBalance(
     hireDate: bal.summary.hireDate,
     now: bal.summary.asOf,
     eligible: bal.summary.eligible,
-    remaining: bal.summary.remaining,
+    // 판정은 '이미 승인된 휴가를 모두 뺀 값' 에서 시작한다 — 엔진은 휴가일 전에 발생할 연차로 덮이는 몫
+    // (awaitingUsed)을 지금 잔여에서 빼지 않으므로 여기서 뺀다(그 발생분은 leavePoolFor 가 날짜로 다시 더한다)
+    remaining: bal.summary.remaining - (bal.summary.awaitingUsed ?? 0),
     scheduled: bal.summary.period.scheduled,
     futureUses: bal.txns
       .filter((t) => (t.type === "USE" || t.type === "PAYOUT") && (t.category ?? "STATUTORY") !== "COMP")
@@ -327,7 +335,8 @@ export async function requestPoolLines(
     days: reqRow.days,
     pool: poolFromBalance(bal, reqRow.startDate, await pendingAnnualRequests(emp.id, prisma, { beforeId: reqRow.id })),
   });
-  return { nextLine: nextPeriodLine(check, { existing: true }), overdraftNext: null, check };
+  // 다음 기간의 연차면 그 줄, 이번 기간인데 휴가일 전에 발생하는 연차를 넣어 본 신청이면 그 줄
+  return { nextLine: nextPeriodLine(check, { existing: true }) ?? asOfLeaveLine(check, { existing: true }), overdraftNext: null, check };
 }
 
 /**
@@ -343,7 +352,13 @@ export async function upfrontOverdraft(employeeId: number, summary: LeaveSummary
   const pending = await pendingAnnualDays(employeeId, prisma, { before: from });
   if (!showConsentUpfront(summary.remaining, pending)) return undefined;
   const c = checkOverdraft({ leaveType: "ANNUAL", remaining: summary.remaining, pending, days: 0 });
-  return { check: c, upfront: true, nextPeriodFrom: from.toISOString().slice(0, 10) };
+  // 1년 미만 — 다음 월 개근분이 발생하는 날. 그 뒤 날짜의 휴가는 그 연차를 넣어 판정하므로 초과가 아닐 수 있다
+  const g = summary.nextGrantDate;
+  const nextAccrualFrom =
+    summary.period.serviceYear === 1 && summary.period.scheduled > 0 && g && g.getTime() < from.getTime()
+      ? g.toISOString().slice(0, 10)
+      : null;
+  return { check: c, upfront: true, nextPeriodFrom: from.toISOString().slice(0, 10), nextAccrualFrom };
 }
 
 /** 모달 헤더에 넣을 이번 기간 요약 */
@@ -647,7 +662,8 @@ export async function submitLeaveRequest(
         overdraftConsentHash: record ? recordHash(record) : null,
       },
     });
-    return { row, over, record, next: c && !c.overdrawn && c.next ? c : null };
+    // 초과가 아닌데 현재 잔여만으로는 설명이 안 되는 신청(다음 기간의 연차 · 휴가일 전에 발생하는 연차) — 결재 카드에 한 줄
+    return { row, over, record, next: c && !c.overdrawn && (c.next || c.asOfLeave?.accrued) ? c : null };
   });
   if ("dup" in locked && locked.dup)
     return { ok: true, duplicate: true, requestId: locked.dup.id, days: locked.dup.days };
@@ -664,7 +680,7 @@ export async function submitLeaveRequest(
   const overdraftAfter = over ? over.after : null;
   // 다음 연차기간의 연차를 쓰는 신청 — 동의 대신 알리기만 한다(신청자·결재자·운영진)
   const nextCheck: OverdraftCheck | null = (locked as any).next ?? null;
-  const nextLine = nextCheck ? nextPeriodLine(nextCheck) : null;
+  const nextLine = nextCheck ? nextPeriodLine(nextCheck) ?? asOfLeaveLine(nextCheck) : null;
   const overdraftNext = over?.next ?? null;
   // 동의는 작업 이력에도 남긴다 — 신청서가 지워져도(입사 취소 등) 무엇에 동의했는지가 남는다
   if ((locked as any).record)

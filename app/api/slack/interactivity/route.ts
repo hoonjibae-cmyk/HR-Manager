@@ -83,6 +83,7 @@ import {
   RATIO_LEAVE_NOTICE,
 } from "@/lib/leave-slack";
 import { canPreDecide } from "@/lib/leave-approval";
+import { awaitingNote } from "@/lib/leave";
 import { refreshHomeTab } from "@/lib/home-tab";
 import { createLeaveEvent, deleteLeaveEvent, gcalConfigured } from "@/lib/gcal";
 import { LEAVE_TYPE_LABEL } from "@/lib/constants";
@@ -1159,6 +1160,9 @@ export async function POST(req: Request) {
       const deducted = deductsLeave(reqRow.leaveType);
       const remaining = isComp ? comp.remaining : summary.remaining;
       const poolLabel = isComp ? "대휴보상연차" : "연차";
+      // 휴가일 전에 발생하는 연차로 덮이는 휴가(1년 미만)는 승인해도 잔여가 그대로다 — 그 까닭을 함께 적는다
+      const awaitNote = !isComp && deducted ? awaitingNote(summary) : "";
+      const resultNote = nextNote ?? (awaitNote || null);
 
       // 구글 캘린더 등록
       let eventId: string | null = null;
@@ -1186,7 +1190,7 @@ export async function POST(req: Request) {
           channel,
           msgTs,
           `승인됨: ${reqRow.employee.name}`,
-          decidedBlocks({ name: reqRow.employee.name, range, days: reqRow.days, approved: true, by: userId, remaining, note: nextNote })
+          decidedBlocks({ name: reqRow.employee.name, range, days: reqRow.days, approved: true, by: userId, remaining, note: resultNote })
         );
       }
       // 신청자에게 DM
@@ -1199,7 +1203,7 @@ export async function POST(req: Request) {
               ? nextNote
                 ? // 이번 기간 잔여는 그대로다 — 그 까닭을 함께 적는다
                   ` ${nextNote} (현재 ${poolLabel} 잔여 ${remaining}일은 그대로입니다).`
-                : ` ${poolLabel} 잔여 ${remaining}일.`
+                : ` ${poolLabel} 잔여 ${remaining}일${awaitNote ? ` (${awaitNote})` : ""}.`
               : " (연차에서 차감되지 않는 휴가입니다.)") +
             (eventId ? "\n구글 캘린더에 일정이 등록되었습니다." : ""),
         });
@@ -1221,7 +1225,7 @@ export async function POST(req: Request) {
             calendarSynced: !!eventId,
             deducted,
             remaining: deducted ? remaining : undefined,
-            note: nextNote,
+            note: resultNote,
           })
         );
       }

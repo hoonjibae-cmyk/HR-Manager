@@ -185,6 +185,10 @@ export default function LeaveAdjust({ employees }: { employees: Emp[] }) {
                   <span className="text-xs text-slate-500 tnum">
                     반영 후 잔여 연차 <b className="text-brand-600">{r.remaining}일</b> · 대휴{" "}
                     {r.compRemaining}일
+                    {/* 휴가일 전에 발생하는 연차로 덮이는 사용 — 잔여가 그대로인 까닭 */}
+                    {r.awaiting > 0 && (
+                      <span className="text-sky-700"> · 발생 예정분에서 차감 {r.awaiting}일</span>
+                    )}
                   </span>
                 </div>
               ))}

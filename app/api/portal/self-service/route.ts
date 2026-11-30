@@ -1,6 +1,7 @@
 import { waitUntil } from "@vercel/functions";
 import { nextPeriodNoticeText, overdraftNoticeText, OVERDRAFT_CONSENT_LABEL } from "@/lib/leave-overdraft";
 import { NextResponse } from "next/server";
+import { awaitingNote } from "@/lib/leave";
 import { logActivity } from "@/lib/activity";
 import {
   LEAVE_STATUS_LABEL,
@@ -219,6 +220,8 @@ export async function GET(req: Request) {
         priorOverdraft: summary.period.priorOverdraft,
         // 발생분으로 아직 갚지 못한 초과사용 (잔여가 마이너스인 만큼)
         overdrawn: summary.overdrawn,
+        // 승인됐지만 아직 쓰지 않은 휴가 중 그 휴가일 전에 발생할 연차가 덮는 일수 — 사용·잔여에 아직 없다
+        awaiting: summary.awaitingUsed,
       },
       comp: {
         granted: comp.granted,
@@ -453,7 +456,10 @@ export async function POST(req: Request) {
             settledSlackMessage(row, `✅ *최종 승인* — ${row.employee.name} · ${range}`),
             dm(
               row.employee.slackUserId,
-              `✅ ${typeLabel} 신청(${range}, ${row.days}일)이 최종 승인되었습니다.${deductsLeave(row.leaveType) ? ` 잔여 ${remaining}일.` : ""}`,
+              `✅ ${typeLabel} 신청(${range}, ${row.days}일)이 최종 승인되었습니다.` +
+                (deductsLeave(row.leaveType)
+                  ? ` 잔여 ${remaining}일${row.leaveType !== "COMP" && awaitingNote(summary) ? ` (${awaitingNote(summary)})` : ""}.`
+                  : ""),
             ),
             process.env.SLACK_RECORD_CHANNEL
               ? postMessage(

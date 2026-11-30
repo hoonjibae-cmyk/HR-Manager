@@ -12,12 +12,14 @@ import {
   NOTICE_BODY,
   dayLabel,
   isSelectable,
+  overdraftNoticeFor,
   skipReason,
   type BalanceCheck,
   type Choices,
   type DateInfo,
   type WorkCondition,
 } from "./vacation";
+import { OVERDRAFT_CONSENT_LABEL } from "./leave-overdraft";
 
 export interface NoticeHead {
   noticeId: number;
@@ -151,9 +153,10 @@ export function choiceModalView(args: {
   blocks.push(
     ctx(
       `현재 확정 잔여 *${b.remaining}일* · 승인 대기 ${b.pending}일` +
-        (b.scheduled > 0 ? ` · 앞으로 발생 예정 ${b.scheduled}일(확정 전이라 신청 가능량에 넣지 않습니다)` : "") +
-        (b.ineligibleNote ? `\n${b.ineligibleNote}` : "") +
-        "\n잔여가 모자라면 제출 단계에서 안내합니다 — 부족분을 마이너스 연차·무급·급여 공제로 바꾸지 않습니다."
+        (b.scheduled > 0 ? ` · 앞으로 발생 예정 ${b.scheduled}일(휴가일 전에 발생하는 몫은 그날 기준으로 신청 가능량에 넣습니다)` : "") +
+        (b.ineligibleNote
+          ? `\n${b.ineligibleNote}`
+          : "\n잔여가 모자라면 제출 단계에서 안내합니다 — 초과분의 퇴직월 급여 공제에 동의하면 앞으로 발생할 연차를 미리 당겨 쓰는 것으로 신청할 수 있고, 정상근무를 고르면 그럴 필요가 없습니다.")
     )
   );
   blocks.push({ type: "divider" });
@@ -315,9 +318,29 @@ export function signModalView(args: {
       `*신청 총량* ${total}일\n` +
         `현재 확정 잔여 ${p.balance.remaining}일 · 승인 대기 ${p.balance.pending}일` +
         (p.balance.releasing ? ` · 이번 변경으로 철회 ${p.balance.releasing}일` : "") +
+        // 휴가일에는 이미 발생해 있는 연차 — 넣지 않으면 잔여보다 많이 신청한 것처럼 보인다
+        (p.balance.accruing > 0 ? ` · 휴가일 전 발생 예정 ${p.balance.accruing}일(${p.balance.accrualDates.join("·")})` : "") +
+        // 승인됐지만 아직 쓰지 않은 휴가가 쓸 몫 — 적지 않으면 위 숫자로 셈이 안 맞는다
+        ((p.balance.reserved ?? 0) > 0 ? ` · 이미 승인된 휴가가 쓸 ${p.balance.reserved}일 제외` : "") +
         ` → 모두 승인 시 예상 잔여 *${p.balance.after}일*\n_산정 기준: ${p.basis}_`
     )
   );
+  // 휴가일 기준으로도 넘는 날짜가 있을 때만 — 일반 휴가신청과 같은 동의를 받는다(미리 체크해 두지 않는다)
+  const overdraft = p.balance.overdrafts.length > 0;
+  if (overdraft) {
+    blocks.push(md(overdraftNoticeFor(p.balance.overdrafts)));
+    blocks.push({
+      type: "input",
+      block_id: "overdraft",
+      optional: true,
+      label: pt("잔여 초과 신청 동의"),
+      element: {
+        type: "checkboxes",
+        action_id: "v",
+        options: [{ text: { type: "plain_text", text: OVERDRAFT_CONSENT_LABEL }, value: "agree" }],
+      },
+    });
+  }
   blocks.push(md(`*정상근무 안내*\n${conditionText(p.condition)}`));
   blocks.push(md(`*신청 문구*\n${APPLICATION_STATEMENT.join("\n")}`));
   blocks.push({
@@ -346,7 +369,7 @@ export function signModalView(args: {
       aid: args.assignmentId,
       vid: args.versionId,
       c: args.choices,
-      s: [p.balance.remaining, p.balance.pending, p.balance.adding, p.balance.releasing],
+      s: [p.balance.remaining, p.balance.pending, p.balance.adding, p.balance.releasing, p.balance.after, p.balance.shortage],
     }),
     title: pt("연차 신청서 확인·서명"),
     submit: pt("서명하고 제출"),
@@ -355,12 +378,18 @@ export function signModalView(args: {
   };
 }
 
-export function readSignValues(view: any): { checks: string[]; signedName: string } {
+export function readSignValues(view: any): { checks: string[]; signedName: string; overdraftConsent: boolean } {
   const v = view?.state?.values ?? {};
   return {
     checks: (v.checks?.v?.selected_options ?? []).map((o: any) => String(o?.value)),
     signedName: String(v.signed_name?.v?.value ?? "").trim(),
+    overdraftConsent: (v.overdraft?.v?.selected_options ?? []).some((o: any) => o?.value === "agree"),
   };
+}
+
+/** 이 서명 화면에 초과사용 동의란이 그려져 있는가 — 3초 안에 답해야 해서 DB 를 거치지 않고 화면으로 본다 */
+export function signViewHasOverdraft(view: any): boolean {
+  return (view?.blocks ?? []).some((b: any) => b?.block_id === "overdraft");
 }
 
 export function allChecked(checks: string[]): boolean {
@@ -457,6 +486,8 @@ export function groupApprovalBlocks(args: {
   dates: string[];
   remaining: number;
   after: number;
+  /** 수치만으로는 설명이 안 되는 것 — 휴가일 전에 발생하는 연차를 넣었다 · 초과 신청(동의 받음)이 있다 */
+  notes?: string[];
   preApprovedBy?: string | null;
   pre?: boolean;
 }): any[] {
@@ -473,6 +504,7 @@ export function groupApprovalBlocks(args: {
         { type: "mrkdwn", text: `*모두 승인 시 예상 잔여*\n${args.after}일` },
       ],
     },
+    ...(args.notes?.length ? [md(args.notes.join("\n"))] : []),
     ctx(
       `공고 선택에 따른 본인 신청 · 문서번호 ${args.docNo}` +
         (args.preApprovedBy ? `\n☑️ 중간결재: ${args.preApprovedBy} 확인` : "") +

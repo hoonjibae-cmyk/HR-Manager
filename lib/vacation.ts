@@ -5,9 +5,13 @@
 //  - 두 선택지를 같은 무게로 보여 주고 어느 쪽도 미리 고르지 않는다.
 //  - 미응답·열람·마감 경과는 아무 선택도 아니다 — 연차·동의·결근을 만들지 않는다.
 //  - 정상근무 선택자에게는 서명을 받지 않는다(선택 결과만 남긴다).
-//  - 잔여가 모자라면 막고 안내한다 — 마이너스 연차·선사용·무급·급여 공제로 바꾸지 않는다.
+//  - 잔여는 **휴가일 기준**으로 본다 — 휴가일 전에 새로 발생하는 연차는 그날 이미 생겨 있으므로 넣는다.
+//    그래도 모자라면 막지 않고, 일반 휴가신청과 같은 「초과분 퇴직월 급여 공제」 동의를 받아 미리 당겨 쓰는
+//    것으로 신청하게 한다(2026-11 결정 — 그 전에는 막았다). 동의는 본인의 선택이다: 미리 체크해 두지 않고,
+//    정상근무를 고르면 필요 없다는 것을 같은 화면에 적는다. 무급·결근으로 바꾸지는 않는다.
 //  - 권리 포기·이의 제기 금지 같은 문구는 넣지 않는다(추가 안내에도 못 넣게 막는다).
 import type { ScheduleDay } from "./constants";
+import { OVERDRAFT_TERMS } from "./leave-overdraft";
 
 /* ============================== 공고 문안 ============================== */
 
@@ -409,6 +413,25 @@ export function leaveDates(choices: Choices): string[] {
     .sort();
 }
 
+/** 새로 신청하는 날짜 하나의 판정 — **그 휴가일 기준**(일반 휴가신청과 같은 `leavePoolFor` 의 결과) */
+export interface DateJudgement {
+  date: string;
+  days: number;
+  /** 그날 기준 사용 가능 — 승인 대기와 같은 제출의 앞선 날짜를 뺀 값 */
+  available: number;
+  /** 이 날짜까지 넣은 뒤 (음수면 초과 사용) */
+  after: number;
+  overdrawn: boolean;
+  /** 판정에 넣은 발생 예정 연차(휴가일 전에 발생) */
+  accrued: number;
+  accrualDates: string[];
+  /**
+   * 가장 빠듯한 시점이 이 날짜가 아니라 **그 뒤에 이미 잡혀 있는 휴가(승인·대기)의 날짜**일 때 그 날짜 —
+   * 이 날짜 자체는 덮이지만 넣고 나면 뒤의 그 휴가가 쓸 연차가 모자라게 된다. 수치는 그 날짜 기준이다.
+   */
+  at?: string;
+}
+
 export interface BalanceCheck {
   /** 현재 확정 잔여 (승인된 사용분만 반영) */
   remaining: number;
@@ -418,9 +441,20 @@ export interface BalanceCheck {
   adding: number;
   /** 이번 제출로 철회되는 승인 대기 일수 (다시 쓸 수 있게 된다) */
   releasing: number;
-  /** 모두 반영되면 남는 잔여 */
+  /** 모두 반영되면 남는 잔여 — **마지막으로 고른 날짜 기준**(그날까지 발생하는 연차를 넣은 값) */
   after: number;
+  /** 초과 사용 일수 — 가장 깊이 내려가는 날짜 기준. 0 이면 초과가 없다 */
   shortage: number;
+  /** 휴가일 전에 발생해 판정에 넣은 연차 (없으면 0) — 마지막으로 고른 날짜 기준 */
+  accruing: number;
+  accrualDates: string[];
+  /**
+   * **이미 승인된 휴가가 쓸 몫** — 승인됐지만 아직 쓰지 않은 휴가가 발생 예정분에서 쓰기로 되어 있어,
+   * 위 「확정 잔여 + 발생 예정」에서 빼고 본 일수. 이 줄이 없으면 셈이 안 맞아 보인다. 없으면 키가 없다.
+   */
+  reserved?: number;
+  /** 휴가일 기준으로도 넘는 날짜 — 초과사용 급여공제 동의가 필요한 신청 */
+  overdrafts: DateJudgement[];
 }
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -428,18 +462,92 @@ const r2 = (n: number) => Math.round(n * 100) / 100;
 /**
  * 잔여 판정 — 승인 대기분을 함께 빼고, 이번에 철회되는 **승인 대기**분만 되돌려 준다.
  * 이미 승인된 연차의 취소는 운영진 승인 뒤에야 복원되므로 여기서 미리 되돌리지 않는다(보수적).
- * 앞으로 발생할 연차(월 개근분)는 가용량에 넣지 않는다 — 확정되지 않은 값이다.
+ *
+ * **초과 여부는 날짜마다 그 휴가일 기준으로 본다**(`dates` — 부르는 쪽이 일반 휴가신청과 같은 판정으로 낸다).
+ * 휴가일 전에 발생하는 연차는 그날 이미 생겨 있으므로 넣는다 — 잔여 0.5일인 직원의 12/24 휴가는 12/23 발생분이
+ * 덮는다(그 전에는 '확정되지 않은 값' 이라며 넣지 않아 그 신청을 막았다. 2026-11 실제로 겪었다).
+ * `dates` 가 없으면(새로 신청하는 날이 없거나 옛 호출) 지금 잔여만으로 센다.
+ *
+ * 「모두 승인 시 예상 잔여」는 **마지막으로 고른 날짜의 판정값**이다 — 날짜순으로 앞선 날짜를 모두 뺀 뒤의
+ * 수치라 '다 쓰고 나면 얼마가 남는가' 가 된다(발생분이 없으면 예전의 `잔여 − 대기 + 철회 − 신청` 과 같다).
+ * 앞 날짜만 넘고 끝에는 남는 경우가 있어 **초과 여부는 이 값이 아니라 `shortage`·`overdrafts` 로 본다.**
  */
-export function checkBalance(input: { remaining: number; pending: number; adding: number; releasing: number }): BalanceCheck {
-  const after = r2(input.remaining - input.pending + input.releasing - input.adding);
-  return {
+export function checkBalance(input: {
+  remaining: number;
+  pending: number;
+  adding: number;
+  releasing: number;
+  dates?: DateJudgement[];
+  /** 이미 승인된 휴가가 쓸 몫(부르는 쪽이 판정값에서 낸다) — 0 이하면 싣지 않는다 */
+  reserved?: number;
+}): BalanceCheck {
+  const flat = r2(input.remaining - input.pending + input.releasing - input.adding);
+  const head = {
     remaining: r2(input.remaining),
     pending: r2(input.pending),
     adding: r2(input.adding),
     releasing: r2(input.releasing),
-    after,
-    shortage: after < 0 && input.adding > 0 ? r2(-after) : 0,
   };
+  if (!input.dates?.length)
+    return { ...head, after: flat, shortage: flat < 0 && input.adding > 0 ? r2(-flat) : 0, accruing: 0, accrualDates: [], overdrafts: [] };
+  const dates = [...input.dates].sort((a, b) => a.date.localeCompare(b.date));
+  // 마지막 날짜의 판정값 — 앞선 날짜(같은 제출)와 승인 대기를 모두 뺀 뒤다
+  const last = dates[dates.length - 1];
+  const overdrafts = dates.filter((x) => x.overdrawn);
+  return {
+    ...head,
+    after: r2(last.after),
+    shortage: overdrafts.length ? r2(Math.max(...overdrafts.map((x) => -x.after))) : 0,
+    accruing: last.accrued,
+    accrualDates: last.accrualDates,
+    ...((input.reserved ?? 0) > 0 ? { reserved: r2(input.reserved!) } : {}),
+    overdrafts,
+  };
+}
+
+/** 어느 날짜 기준의 수치인가 — 보통은 그날. 뒤에 이미 잡혀 있는 휴가가 더 빠듯하면 그 날짜를 밝힌다 */
+function basisLabel(r: Pick<DateJudgement, "at">): string {
+  return r.at ? `이미 잡혀 있는 ${dayLabel(r.at)} 휴가 기준` : "그날 기준";
+}
+
+/**
+ * 초과 신청 안내(슬랙 mrkdwn) — 서명 화면에 띄우고, 본인이 본 그대로 신청서 원문과 동의 기록에 남긴다.
+ * 동의하는 내용은 일반 휴가신청과 같은 말이다(`OVERDRAFT_TERMS`). 두 선택지를 같은 무게로 두는 공고라
+ * **정상근무를 고르면 이 동의가 필요 없다**는 것을 함께 적는다 — 연차를 고르도록 떠미는 화면이 되면 안 된다.
+ */
+export function overdraftNoticeFor(rows: DateJudgement[]): string {
+  const lines = rows.map(
+    (r) =>
+      `• ${dayLabel(r.date)} 연차 ${r.days}일 — ${basisLabel(r)} 사용 가능 *${r.available}일*` +
+      (r.accrued > 0 ? ` (${r.accrualDates.join("·")} 발생 예정 ${r.accrued}일 포함)` : "") +
+      ` → *신청 후 ${r.after}일*`
+  );
+  return (
+    `⚠️ *사용할 수 있는 연차를 초과한 신청이 있습니다*\n${lines.join("\n")}\n` +
+    `_휴가일까지 발생하는 연차, 이미 승인된 휴가, 승인 대기 중인 신청, 이번에 함께 고른 앞선 날짜를 반영한 수치입니다._\n\n` +
+    OVERDRAFT_TERMS +
+    `\n\n정상근무를 선택한 날짜에는 이 동의가 필요하지 않습니다 — *뒤로* 를 눌러 선택을 바꿀 수 있습니다.`
+  );
+}
+
+/**
+ * 결재 카드(중간결재 DM·승인 채널)에 붙는 줄 — 카드의 「현재 확정 잔여」만 보고 오해하지 않게.
+ * - 휴가일 전에 발생하는 연차를 넣어 판정했으면 그 사실(초과 사용이 아니다).
+ * - 초과 신청이 있으면 그 날짜와 본인이 급여공제에 동의했다는 것(승인자가 모르고 누르지 않게).
+ */
+export function approvalNotesFor(b: Pick<BalanceCheck, "accruing" | "accrualDates" | "overdrafts">): string[] {
+  const out: string[] = [];
+  if (b.accruing > 0)
+    out.push(
+      `ℹ️ *휴가일 전에 발생하는 연차 반영* — ${b.accrualDates.join("·")} 발생 예정 ${b.accruing}일을 넣어 판정했습니다` +
+        // 그래도 넘는 날짜가 있으면 바로 아래 줄이 말한다 — '초과 사용이 아니다' 를 나란히 적으면 서로 어긋나 보인다
+        (b.overdrafts.length ? "" : "(그만큼은 현재 확정 잔여보다 많아도 초과 사용이 아닙니다)")
+    );
+  if (b.overdrafts.length)
+    out.push(
+      `⚠️ *잔여 초과 신청 포함* — ${b.overdrafts.map((o) => `${dayLabel(o.date)} 신청 후 ${o.after}일`).join(", ")} · 신청자가 퇴직 시 초과분 급여 공제에 동의함`
+    );
+  return out;
 }
 
 /** 이전 제출과 비교 — 새로 신청할 날·철회할 날·그대로 둘 날 */
@@ -491,6 +599,11 @@ export interface SubmissionSnapshot {
   skipped: { date: string; label: string; reason: string }[];
   leaveTotal: number;
   balance: BalanceCheck & { basis: string; scheduled: number };
+  /**
+   * 잔여 초과 신청이 있을 때 — 본인이 본 안내문(mrkdwn)과 체크한 동의 문구, 넘는 날짜의 수치.
+   * 초과가 없으면 null(그 전에 저장된 원문에는 키가 없다).
+   */
+  overdraft?: { notice: string; label: string; dates: DateJudgement[] } | null;
   statement: string[] | null;
   checks: { label: string; checked: boolean }[] | null;
   signature: { method: string; typedName: string; account: string } | null;
@@ -523,6 +636,31 @@ function conditionTable(c: WorkCondition | null): string {
   ).join("")}</tbody></table>`;
 }
 
+/** 잔여 초과 신청의 안내·동의 — 본인이 화면에서 본 문구를 그대로 옮긴다(슬랙 서식 기호만 걷는다) */
+function overdraftBlock(s: SubmissionSnapshot): string {
+  const o = s.overdraft;
+  if (!o) return "";
+  const plain = (t: string) => t.replace(/[*_]/g, "");
+  const rows = o.dates
+    .map(
+      (r) =>
+        `<tr><td>${esc(r.date)}</td><td style="text-align:right">${r.available}일${
+          r.accrued > 0 ? ` <span class="muted">(${esc(r.accrualDates.join("·"))} 발생 예정 ${r.accrued}일 포함)</span>` : ""
+        }${r.at ? ` <span class="muted">(${esc(basisLabel(r))})</span>` : ""}</td><td style="text-align:right">${r.days}일</td><td style="text-align:right"><b>${r.after}일</b></td></tr>`
+    )
+    .join("");
+  return `
+    <div class="avoid"><h3>잔여 초과 신청 — 퇴직월 급여 공제 동의</h3>
+    <table class="grid"><thead><tr><th>초과되는 날짜</th><th>그날 기준 사용 가능</th><th>신청</th><th>신청 후</th></tr></thead>
+    <tbody>${rows}</tbody></table>
+    ${plain(o.notice)
+      .split("\n")
+      .filter((t) => t.trim())
+      .map((t) => `<p class="small">${esc(t)}</p>`)
+      .join("")}
+    <ul class="checks"><li>☑ ${esc(o.label)}</li></ul></div>`;
+}
+
 /**
  * 제출 당시 원문 HTML — **제출 시점에 한 번 만들어 그대로 저장**한다.
  * 나중에 직원 이름·공고가 바뀌어도 이 원문은 다시 만들지 않는다.
@@ -547,13 +685,24 @@ export function renderSubmissionHtml(s: SubmissionSnapshot): string {
     ? `<h3>신청 총량 및 잔여</h3>
     <table class="kv"><tbody>
       <tr><th>신청 총량</th><td><b>${s.leaveTotal}일</b></td></tr>
-      <tr><th>신청 시점 확정 잔여</th><td>${s.balance.remaining}일</td></tr>
+      <tr><th>신청 시점 확정 잔여</th><td>${s.balance.remaining}일</td></tr>${
+        (s.balance.accruing ?? 0) > 0
+          ? `\n      <tr><th>휴가일 전 발생 예정</th><td>${s.balance.accruing}일 (${esc((s.balance.accrualDates ?? []).join("·"))}) — 휴가일에는 이미 발생해 있는 연차라 판정에 넣었습니다</td></tr>`
+          : ""
+      }${
+        (s.balance.reserved ?? 0) > 0
+          ? `\n      <tr><th>이미 승인된 휴가가 쓸 몫</th><td>${s.balance.reserved}일 — 승인되어 아직 쓰지 않은 휴가에 쓰일 연차라 위에서 빼고 판정했습니다</td></tr>`
+          : ""
+      }
       <tr><th>승인 대기 중인 연차</th><td>${s.balance.pending}일${s.balance.releasing ? ` (이번 변경으로 철회 ${s.balance.releasing}일)` : ""}</td></tr>
       <tr><th>모두 승인 시 예상 잔여</th><td>${s.balance.after}일</td></tr>
       <tr><th>산정 기준</th><td>${esc(s.balance.basis)}${
-        s.balance.scheduled > 0 ? `<br/>앞으로 발생 예정 ${s.balance.scheduled}일은 확정분이 아니어서 가용량에 넣지 않았습니다.` : ""
+        // 그 전에 저장된 원문(휴가일 기준 판정 전)은 발생 예정분을 넣지 않았다 — 그때의 말 그대로 둔다
+        s.balance.accruing === undefined && s.balance.scheduled > 0
+          ? `<br/>앞으로 발생 예정 ${s.balance.scheduled}일은 확정분이 아니어서 가용량에 넣지 않았습니다.`
+          : ""
       }</td></tr>
-    </tbody></table>`
+    </tbody></table>${overdraftBlock(s)}`
     : "";
   const statement =
     leave && s.statement
