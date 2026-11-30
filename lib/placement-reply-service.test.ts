@@ -1,3 +1,4 @@
+vi.mock('./placement-consultations',()=>({dispatchConsultations:vi.fn()}));
 import {beforeEach,describe,expect,it,vi} from 'vitest';
 const mocks=vi.hoisted(()=>({db:{employee:{findFirst:vi.fn()},placementSlackThread:{upsert:vi.fn(),findUnique:vi.fn(),findUniqueOrThrow:vi.fn(),create:vi.fn(),update:vi.fn(),updateMany:vi.fn()},placementSlackReply:{findUnique:vi.fn(),findUniqueOrThrow:vi.fn(),findFirst:vi.fn(),findMany:vi.fn(),update:vi.fn(),updateMany:vi.fn(),count:vi.fn(),upsert:vi.fn()},placementSlackResult:{findUnique:vi.fn(),findUniqueOrThrow:vi.fn(),update:vi.fn(),updateMany:vi.fn()},placementSlackEvent:{upsert:vi.fn(),updateMany:vi.fn(),findMany:vi.fn(),findUniqueOrThrow:vi.fn(),update:vi.fn()}}}));
 vi.mock('./db',()=>({prisma:mocks.db}));
