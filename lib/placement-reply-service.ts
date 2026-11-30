@@ -1,3 +1,4 @@
+import {dispatchConsultations} from './placement-consultations';
 import {prisma} from './db';
 import {directoryApiKey} from './directory-api-auth';
 import {PLACEMENT_CHANNEL,placementAuthorAllowed,placementOwnerAction,placementReplyBlocks,placementReplyEvent,stableMessageId,validPlacementRequest} from './placement-reply';
@@ -171,6 +172,7 @@ export async function dispatchPlacementReplies(){
  for(const reply of replies){if(Date.now()-started>45000)break;await deliverReply(reply.id);}
  const acknowledgements=await prisma.placementSlackReply.findMany({where:{state:'sent',syncedAt:null},include:{thread:true},take:10});
  for(const reply of acknowledgements){if(Date.now()-started>45000)break;await (reply.acknowledgedAt?syncAcknowledgement(reply,reply.thread):refreshRoot(reply.threadId).then(()=>prisma.placementSlackReply.update({where:{id:reply.id},data:{syncedAt:new Date()}}))).catch(()=>{});}
+ if(Date.now()-started<35000)await dispatchConsultations();
  return {events:events.length,replies:replies.length};
 }
 export async function handlePlacementAction(payload:any){

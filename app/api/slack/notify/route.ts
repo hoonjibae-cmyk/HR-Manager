@@ -1,3 +1,5 @@
+import {validPlacementRequest} from '@/lib/placement-reply';
+import {consultationComments,queueConsultations} from '@/lib/placement-consultations';
 import {placementBatchMessage} from '@/lib/placement-batch';
 import {sendPlacementRequest} from '@/lib/placement-reply-service';
 import { NextResponse } from "next/server";
@@ -56,7 +58,7 @@ export async function POST(req: Request) {
     );
   }
 
-  let body: { empNo?: unknown; email?: unknown; channel?: unknown; text?: unknown; imageUrl?:unknown;imageAlt?:unknown;placementRequest?:unknown;placementBatch?:unknown };
+  let body: { empNo?: unknown; email?: unknown; channel?: unknown; text?: unknown; imageUrl?:unknown;imageAlt?:unknown;placementRequest?:unknown;placementBatch?:unknown;placementConsultations?:unknown };
   try {
     body = await req.json();
   } catch {
@@ -73,13 +75,19 @@ export async function POST(req: Request) {
 
   // 채널로 보내는 경우 — 사람이 아니라 방(예: 운영진 채널)에 알린다. 직원 조회는
   // 필요 없고, 봇이 그 채널에 들어가 있어야 한다(초대되지 않았으면 슬랙이 거부한다).
+  let consultations:string[];try{consultations=consultationComments(body.placementConsultations);}catch{return NextResponse.json({delivered:false,error:'입학상담 형식 오류'},{status:400});}
+  if(consultations.length&&(app!=='omr-report'||channel!=='C06PAG818TZ'||!body.placementRequest&&!body.placementBatch))return NextResponse.json({delivered:false,error:'입학상담 알림 대상 오류'},{status:400});
   if(body.placementBatch!==undefined){
     if(app!=='omr-report'||channel!=='C06PAG818TZ'||body.placementRequest!==undefined||body.imageUrl!==undefined)return NextResponse.json({delivered:false,error:'묶음 반배정 알림 대상 오류'},{status:400});
     let batch;try{batch=placementBatchMessage(body.placementBatch);}catch{return NextResponse.json({delivered:false,error:'묶음 반배정 정보를 확인해 주세요.'},{status:400});}
-    return NextResponse.json({...await sendPlacementRequest(batch.request,batch.text,batch.blocks),imageIncluded:false});
+    await queueConsultations(batch.request.requestId,consultations);
+    const result=await sendPlacementRequest(batch.request,batch.text,batch.blocks);
+    return NextResponse.json({...result,imageIncluded:false});
   }
   if(body.placementRequest!==undefined){
     if(app!=='omr-report'||channel!=='C06PAG818TZ'||!blocks)return NextResponse.json({delivered:false,error:'반배정 알림 대상 오류'},{status:400});
+    if(!validPlacementRequest(body.placementRequest))return NextResponse.json({delivered:false,error:'반배정 요청 정보 오류'},{status:400});
+    await queueConsultations((body.placementRequest as {requestId:string}).requestId,consultations);
     return NextResponse.json(await sendPlacementRequest(body.placementRequest,text,blocks));
   }
   if (channel) {
