@@ -18,6 +18,7 @@ import { postMessage, slackCall, cancelApprovalBlocks } from "./slack";
 import { htmlToPdf } from "./pdf";
 import {
   ATTESTATIONS,
+  SUBMIT_PATH_HINT,
   NOTICE_BODY,
   APPLICATION_STATEMENT,
   CHECK_ITEMS,
@@ -63,6 +64,7 @@ import {
 import { snapshotHash, recordHash } from "./vacation-hash";
 import {
   groupApprovalBlocks,
+  inquiryAnswerDm,
   noticeDmBlocks,
   receiptDmBlocks,
   type ChoiceBalance,
@@ -515,7 +517,15 @@ async function deliverNotice(
       await prisma.vacationAssignment.update({ where: { id: a.id }, data: { notifyError: "슬랙 미연동 — 배포 불가" } });
       continue;
     }
-    const { text, blocks } = noticeDmBlocks({ kind: item.kind, head, assignmentId: a.id, changes, needsReconfirm: item.needsReconfirm });
+    const { text, blocks } = noticeDmBlocks({
+      kind: item.kind,
+      head,
+      assignmentId: a.id,
+      changes,
+      needsReconfirm: item.needsReconfirm,
+      // 고르기만 하고 제출하지 않은 사람에게는 '아직 선택하지 않았다' 가 아니라 '아직 제출되지 않았다' 를 알린다
+      hasDraft: item.kind === "REMIND" && a.draftSavedAt != null && a.activeSubmissionId == null,
+    });
     const res: any = await postMessage(slack, text, blocks).catch((e) => ({ ok: false, error: String(e?.message ?? e).slice(0, 80) }));
     if (res?.ok) {
       ok++;
@@ -1317,6 +1327,8 @@ export async function createInquiry(assignmentId: number, slackUserId: string, m
   const q = await prisma.vacationInquiry.create({
     data: { noticeId: a.noticeId, assignmentId, employeeId: a.employeeId, employeeName: a.employeeName, message: text },
   });
+  // 이 공고로 제출한 것이 있는가 — 문의를 신청으로 아는 일이 있어(실제로 겪었다) 본인과 담당자에게 함께 알린다
+  const submitted = a.activeSubmissionId != null;
   await event(prisma, { noticeId: a.noticeId, assignmentId, employeeId: a.employeeId, type: "INQUIRY", actor: { kind: "EMPLOYEE", name: a.employeeName }, detail: { inquiryId: q.id } });
   // 문의 담당자에게 개인 DM — 공개 채널에 올리지 않는다
   const version = a.notice.currentVersionId ? await prisma.vacationNoticeVersion.findUnique({ where: { id: a.notice.currentVersionId } }) : null;
@@ -1326,10 +1338,16 @@ export async function createInquiry(assignmentId: number, slackUserId: string, m
     if (contact?.slackUserId)
       await slackCall("chat.postMessage", {
         channel: contact.slackUserId,
-        text: `📨 방학 근무·연차 안내 확인 요청 — ${a.employeeName}\n「${content.title}」\n${text}\n\nHR 프로그램 → 방학 근무·연차 에서 답변을 남길 수 있습니다.`,
+        text:
+          `📨 방학 근무·연차 공고 문의 — ${a.employeeName}\n「${content.title}」\n${text}\n\n` +
+          // 문의에 「연차 신청합니다」라고 적혀 있어도 신청이 들어온 것이 아니다 — 받는 사람이 그대로 믿지 않게 적는다
+          (submitted
+            ? ""
+            : `⚠️ 이 직원은 아직 근무 선택·연차 신청을 *제출하지 않았습니다* — 문의에 신청 의사가 적혀 있어도 접수된 것이 아닙니다.\n${SUBMIT_PATH_HINT}\n`) +
+          `HR 프로그램 → 방학 근무·연차 에서 답변을 남길 수 있습니다.`,
       }).catch(() => {});
   }
-  return q;
+  return { ...q, submitted };
 }
 
 export async function answerInquiry(inquiryId: number, answer: string, actor: Actor) {
@@ -1340,11 +1358,34 @@ export async function answerInquiry(inquiryId: number, answer: string, actor: Ac
   await prisma.vacationInquiry.update({ where: { id: inquiryId }, data: { status: "ANSWERED", answer: text, answeredBy: actor.name, answeredAt: new Date() } });
   await event(prisma, { noticeId: q.noticeId, assignmentId: q.assignmentId, employeeId: q.employeeId, type: "INQUIRY_ANSWERED", actor, detail: { inquiryId } });
   const emp = q.employeeId ? await prisma.employee.findUnique({ where: { id: q.employeeId } }) : null;
-  if (emp?.slackUserId)
-    await slackCall("chat.postMessage", {
-      channel: emp.slackUserId,
-      text: `📨 안내 내용 확인 요청에 대한 답변입니다.\n> ${q.message.replace(/\n/g, "\n> ")}\n\n${text}`,
-    }).catch(() => {});
+  if (emp?.slackUserId) {
+    // 문의를 신청으로 알고 끝낸 사람이 있었다 — 아직 제출 전이면 답변과 함께 그 사실·다시 여는 버튼을 보낸다
+    const pending = await awaitingResponse(q.assignmentId).catch(() => false);
+    const dm = inquiryAnswerDm({ question: q.message, answer: text, assignmentId: q.assignmentId, pending });
+    await slackCall("chat.postMessage", { channel: emp.slackUserId, text: dm.text, blocks: dm.blocks }).catch(() => {});
+  }
+}
+
+/**
+ * 이 배정이 **아직 응답(제출)을 기다리는 상태인가** — 현황·미응답자 확인 요청과 같은 판정이다
+ * (제출함·대상에서 빠짐·고를 날짜 없음은 아니다). 게시 중·마감된 공고만 본다(보관하면 제출이 막힌다).
+ */
+async function awaitingResponse(assignmentId: number): Promise<boolean> {
+  const a = await prisma.vacationAssignment.findUnique({ where: { id: assignmentId }, include: { employee: true, notice: true } });
+  if (!a || !["PUBLISHED", "CLOSED"].includes(a.notice.status) || !a.notice.currentVersionId) return false;
+  const version = await prisma.vacationNoticeVersion.findUnique({ where: { id: a.notice.currentVersionId } });
+  const infosBy = version ? await infosForAssignments([a], parseContent(version.content)) : new Map<number, DateInfo[]>();
+  return remindable(
+    assignmentState({
+      removed: a.removed,
+      slackLinked: reachable(a),
+      firstOpenedAt: a.firstOpenedAt,
+      draftSavedAt: a.draftSavedAt,
+      hasSubmission: a.activeSubmissionId != null,
+      needsReconfirm: a.needsReconfirm,
+      nothingToChoose: nothingToChoose(infosBy.get(a.id) ?? []),
+    })
+  );
 }
 
 /* ============================== 사실 확인 ============================== */
@@ -1522,6 +1563,8 @@ export async function noticeDashboard(noticeId: number) {
       answer: q.answer,
       answeredBy: q.answeredBy,
       createdAt: q.createdAt.toISOString(),
+      // 문의한 사람의 지금 응답 현황 — 문의에 「연차 신청합니다」라고 적고 제출은 하지 않은 사람을 가려낸다
+      state: rows.find((r) => r.assignmentId === q.assignmentId)?.state ?? null,
     })),
     events: events.map((e) => ({ id: e.id, type: e.type, actor: e.actor, actorName: e.actorName, note: e.note, detail: e.detail, createdAt: e.createdAt.toISOString(), employeeId: e.employeeId })),
   };

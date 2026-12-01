@@ -7,6 +7,10 @@ import {
   ATTESTATIONS,
   assignmentState,
   nothingToChoose,
+  DRAFT_STATE_HINT,
+  NEXT_BUTTON_LABEL,
+  SIGN_SUBMIT_LABEL,
+  SUBMIT_PATH_HINT,
   bannedPhrasesIn,
   blockingProblems,
   changeSummary,
@@ -383,6 +387,23 @@ describe("현황 상태 — 미응답을 제출로 보지 않는다", () => {
   });
   it("고를 날짜가 없는 사람에게는 확인 요청을 보내지 않는다 — 열어도 고를 칸이 없다", () => {
     expect(remindable("NO_DATES")).toBe(false);
+  });
+});
+
+// 관리자 화면·담당자 DM 이 직원 화면의 버튼을 **적힌 글자 그대로** 가리켜야 한다(다르면 직원에게 설명할 수 없다)
+describe("임시저장·제출 경로 안내 문구", () => {
+  it("「임시저장」은 날짜를 고르는 순간 생긴다 — '다음까지 눌렀다' 고 적지 않는다(사실이 아닐 수 있다)", () => {
+    expect(DRAFT_STATE_HINT).toContain("고르기만");
+    expect(DRAFT_STATE_HINT).toContain("접수되지 않아");
+    expect(DRAFT_STATE_HINT).not.toContain("「다음」까지 눌렀");
+  });
+  it("접수되려면 무엇을 눌러야 하는지 — 두 버튼의 이름을 그대로 적는다", () => {
+    expect(SUBMIT_PATH_HINT).toContain(`「${NEXT_BUTTON_LABEL}」`);
+    expect(SUBMIT_PATH_HINT).toContain(`「${SIGN_SUBMIT_LABEL}」`);
+  });
+  it("버튼 글자는 슬랙 한도 안 — 본문 버튼 75자, 창의 제출 버튼 24자", () => {
+    expect(NEXT_BUTTON_LABEL.length).toBeLessThanOrEqual(75);
+    expect(SIGN_SUBMIT_LABEL.length).toBeLessThanOrEqual(24);
   });
 });
 

@@ -8,6 +8,7 @@ import {
   CONDITION_FIELDS,
   DRAFT_STATE_HINT,
   NOTICE_BODY,
+  SUBMIT_PATH_HINT,
   dayLabel,
   emptyContent,
   type NoticeContent,
@@ -676,8 +677,8 @@ function StatusView({ id, d, onChange }: { id: number; d: any; onChange: () => v
       {/* 「임시저장」은 이름만으로는 '거의 다 된 것' 으로 읽힌다 — 접수되지 않은 상태라는 것과 할 일을 적는다 */}
       {(c.DRAFT ?? 0) > 0 && (
         <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 break-keep leading-relaxed">
-          <b>임시저장 {c.DRAFT}명</b> — {DRAFT_STATE_HINT} 본인이 안내 DM 의 버튼으로 다시 열어 <b>서명하고 제출</b>까지 눌러야
-          접수됩니다(다시 열면 고른 값이 채워져 있습니다). <b>미응답자 확인 요청</b>을 누르면 다시 열 버튼이 DM 으로 갑니다.
+          <b>임시저장 {c.DRAFT}명</b> — {DRAFT_STATE_HINT} {SUBMIT_PATH_HINT} 안내 DM 의 버튼으로 다시 열면 고른 값이
+          채워져 있습니다. <b>미응답자 확인 요청</b>을 누르면 「아직 제출되지 않았습니다」 안내와 다시 열 버튼이 DM 으로 갑니다.
         </p>
       )}
       {err && <p className="text-sm text-red-600" role="alert">{err}</p>}
@@ -846,6 +847,14 @@ function Inquiries({ d, onChange }: { d: any; onChange: () => void }) {
             {q.name} · {kst(q.createdAt)} · {q.status === "OPEN" ? "답변 대기" : `답변함 (${q.answeredBy})`}
           </div>
           <p className="whitespace-pre-line">{q.message}</p>
+          {/* 문의를 신청으로 알고 끝낸 사람을 놓치지 않게 — 문의에 신청 의사가 적혀 있어도 제출 전이면 접수된 것이 아니다 */}
+          {q.state && !["SUBMITTED", "RECONFIRM", "NO_DATES", "REMOVED"].includes(q.state) && (
+            <p className="text-[11px] text-amber-700 break-keep">
+              ⚠ 이 직원은 아직 근무 선택·연차 신청을 <b>제출하지 않았습니다</b>(응답 현황:{" "}
+              {ASSIGNMENT_STATE_LABEL[q.state as keyof typeof ASSIGNMENT_STATE_LABEL]}) — 문의에 신청 의사가 적혀 있어도 접수된 것이 아닙니다.{" "}
+              {SUBMIT_PATH_HINT}
+            </p>
+          )}
           {q.status === "ANSWERED" ? (
             <p className="whitespace-pre-line text-slate-600 border-l-2 border-slate-200 pl-2">{q.answer}</p>
           ) : (
@@ -888,7 +897,7 @@ const EVENT_LABEL: Record<string, string> = {
   LEAVE_APPROVED: "연차 승인",
   LEAVE_REJECTED: "연차 반려",
   LEAVE_PRE_APPROVED: "중간결재 확인",
-  INQUIRY: "안내 내용 확인 요청",
+  INQUIRY: "직원 문의",
   INQUIRY_ANSWERED: "문의 답변",
   REMOVED_FROM_TARGETS: "대상에서 빠짐",
   WORK_NOT_PROVIDED: "정상근무 제공 불가 기록",

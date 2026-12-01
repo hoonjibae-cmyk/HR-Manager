@@ -3,7 +3,7 @@ import { answerInquiry } from "@/lib/vacation-service";
 
 export const dynamic = "force-dynamic";
 
-/** 「안내 내용 확인 요청」에 답변 — 직원에게 DM 으로 간다 */
+/** 직원 문의(「담당자에게 문의」)에 답변 — 직원에게 DM 으로 간다 */
 export async function POST(req: Request, { params }: { params: { id: string } }) {
   if (!(await isAuthed())) return Response.json({ error: "unauthorized" }, { status: 401 });
   const me = await currentHrUser();

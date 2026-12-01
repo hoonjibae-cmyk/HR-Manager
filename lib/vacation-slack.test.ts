@@ -3,7 +3,11 @@ import { describe, it, expect } from "vitest";
 import {
   allChecked,
   choiceModalView,
+  effectiveChoiceValues,
   groupApprovalBlocks,
+  inquiryAnswerDm,
+  inquiryModalView,
+  inquiryResultView,
   missingChoiceErrors,
   noticeDmBlocks,
   noticeView,
@@ -15,7 +19,7 @@ import {
   signModalView,
   signViewHasOverdraft,
 } from "./vacation-slack";
-import { approvalNotesFor, CHECK_ITEMS, dateInfo, type DateInfo } from "./vacation";
+import { approvalNotesFor, CHECK_ITEMS, dateInfo, NEXT_BUTTON_LABEL, SIGN_SUBMIT_LABEL, type DateInfo } from "./vacation";
 import { signDocToken, verifyDocToken, DOC_TOKEN_TTL_SEC } from "./vacation-token";
 
 const head = {
@@ -87,6 +91,106 @@ describe("선택 모달", () => {
     expect(view.blocks.some((b: any) => b.element?.type === "plain_text_input")).toBe(false);
   });
 
+  // 실제로 겪은 것(2026-12): 연차를 고른 직원 둘이 날짜 선택 **바로 아래** 있던 「안내 내용 확인 요청」 버튼을
+  // '신청 확인' 으로 알고 눌러 문의만 남겼다 — 선택은 임시저장으로만 남고 신청은 접수되지 않았다.
+  describe("고른 뒤에 누를 것이 헷갈리지 않는다", () => {
+    const buttonsOf = (b: any): any[] => [...(b.elements ?? []), ...(b.accessory ? [b.accessory] : [])].filter((e: any) => e?.type === "button");
+    const idx = (pred: (b: any) => boolean) => view.blocks.findIndex(pred);
+    const firstRadio = idx((b: any) => b.element?.type === "radio_buttons");
+    const lastRadio = view.blocks.length - 1 - [...view.blocks].reverse().findIndex((b: any) => b.element?.type === "radio_buttons");
+    const inquiryAt = idx((b: any) => buttonsOf(b).some((e) => e.action_id === "vac_inquiry_open"));
+
+    it("문의 버튼은 날짜 선택보다 **앞**에 있다 — 고른 다음에 눈이 가는 자리에 두지 않는다", () => {
+      expect(inquiryAt).toBeGreaterThanOrEqual(0);
+      expect(inquiryAt).toBeLessThan(firstRadio);
+    });
+
+    // 고른 다음에 눈이 가는 자리의 버튼은 **다음 단계로 가는 버튼 하나**여야 한다. 슬랙 창의 제출 버튼(「다음」)은
+    // 기기마다 놓이는 자리가 달라(본문 밖 — 창 아래나 화면 위) 고른 자리에서는 안 보일 수 있다.
+    it("날짜 선택 뒤의 버튼은 「다음 단계」 하나뿐이다 — 문의처럼 다른 일을 하는 버튼을 두지 않는다", () => {
+      const after = view.blocks.slice(lastRadio + 1).flatMap(buttonsOf);
+      expect(after).toHaveLength(1);
+      expect(after[0].action_id).toBe("vac_next");
+      expect(after[0].text.text).toBe(NEXT_BUTTON_LABEL);
+      expect(after[0].style).toBe("primary");
+      expect(after[0].value).toBe("7"); // 배정 id
+      // 창의 제출 버튼도 그대로 있다(입력칸이 있는 창이라 슬랙이 요구한다) — 둘은 같은 일을 한다
+      expect(view.submit.text).toBe("다음");
+    });
+
+    it("그 버튼을 누르라고 **버튼에 적힌 글자 그대로** 적는다 — 안내와 버튼의 말이 다르면 못 찾는다", () => {
+      const after = view.blocks.slice(lastRadio + 1);
+      const at = after.findIndex((b: any) => buttonsOf(b).length > 0);
+      const before = JSON.stringify(after.slice(0, at));
+      expect(before).toContain(`「${NEXT_BUTTON_LABEL}」`);
+      // 창의 위치(맨 아래·오른쪽 위)를 단정해 적지 않는다 — 휴대폰과 PC 가 다르다
+      expect(JSON.stringify(view.blocks)).not.toContain("맨 아래의 「다음」");
+    });
+
+    it("다음 단계로 못 간 까닭(`nextNote`)은 그 버튼 **바로 위**에 적는다 — 창 맨 위에 적으면 안 보인다", () => {
+      const v = choiceModalView({ assignmentId: 7, versionId: 3, head, employeeName: "x", condition: null, infos, choices: {}, balance, ownStatus: {}, nextNote: "아직 고르지 않은 날짜가 있습니다: 12/29 (화)" });
+      const at = v.blocks.findIndex((b: any) => buttonsOf(b).some((e) => e.action_id === "vac_next"));
+      expect(JSON.stringify(v.blocks[at - 1])).toContain("아직 고르지 않은 날짜가 있습니다: 12/29 (화)");
+      // 없으면 그 줄이 없다
+      const at0 = view.blocks.findIndex((b: any) => buttonsOf(b).some((e) => e.action_id === "vac_next"));
+      expect(JSON.stringify(view.blocks[at0 - 1])).not.toContain("⚠️");
+    });
+
+    it("문의 버튼의 이름이 '문의' 다 — 「확인 요청」처럼 신청 확인으로 읽히는 말을 쓰지 않는다", () => {
+      const btn = buttonsOf(view.blocks[inquiryAt]).find((e) => e.action_id === "vac_inquiry_open");
+      expect(btn.text.text).toContain("문의");
+      expect(JSON.stringify(view.blocks)).not.toContain("확인 요청");
+      // 그 자리에서 '문의는 신청이 아니다' 를 함께 적는다
+      expect(JSON.stringify(view.blocks[inquiryAt])).toMatch(/신청이 아닙니다|접수되지 않습니다/);
+    });
+
+    it("날짜 선택 바로 뒤에 무엇을 눌러야 하는지 적는다 — 고르기만 해서는 접수되지 않는다", () => {
+      const after = JSON.stringify(view.blocks.slice(lastRadio + 1));
+      expect(after).toContain("접수되지 않습니다");
+      expect(after).toContain(`「${SIGN_SUBMIT_LABEL}」`); // 연차를 고른 사람은 한 단계가 더 있다
+      expect(after).toContain("정상근무만"); // 정상근무만 고른 사람은 이 버튼으로 끝난다 — 두 선택지를 같은 무게로
+    });
+
+    it("「바로 임시저장됩니다」처럼 다 된 것으로 읽히는 말을 앞세우지 않는다", () => {
+      expect(JSON.stringify(view.blocks)).not.toContain("바로 임시저장됩니다");
+    });
+
+    it("보관된 공고(제출할 수 없음)에는 다음 단계 버튼도, 누르라는 말도 없다", () => {
+      const v = choiceModalView({ assignmentId: 7, versionId: 3, head, employeeName: "x", condition: null, infos, choices: {}, balance, ownStatus: {}, archived: true });
+      expect(v.submit).toBeUndefined();
+      expect(JSON.stringify(v.blocks)).not.toContain("vac_next");
+      expect(JSON.stringify(v.blocks)).not.toContain(NEXT_BUTTON_LABEL);
+      expect(JSON.stringify(v.blocks)).not.toContain("「다음」");
+    });
+  });
+
+  // 본문 버튼으로 온 요청(block_actions)은 손대지 않은 칸의 값을 싣지 않을 수 있다 — 다시 열어 되살린 선택을
+  // 그대로 두고 버튼만 누른 사람이 '아직 고르지 않았다' 로 막히면 안 된다. 화면에 그려 둔 값을 바닥에 깐다.
+  describe("화면에 보이는 선택 = 그려 둔 값 위에 방금 고른 값", () => {
+    const reopened = choiceModalView({ assignmentId: 7, versionId: 3, head, employeeName: "x", condition: null, infos, choices: { "2026-12-28": "WORK", "2026-12-29": "LEAVE" }, balance, ownStatus: {} });
+    it("손대지 않은 칸은 그려 둔 값(되살린 선택)으로 읽는다", () => {
+      expect(effectiveChoiceValues({ blocks: reopened.blocks, state: { values: {} } })).toEqual({ "2026-12-28": "WORK", "2026-12-29": "LEAVE" });
+      expect(effectiveChoiceValues({ blocks: reopened.blocks })).toEqual({ "2026-12-28": "WORK", "2026-12-29": "LEAVE" });
+    });
+    it("방금 고른 값이 그려 둔 값을 이긴다", () => {
+      const state = { values: { "d_2026-12-29": { vac_pick: { selected_option: { value: "WORK" } } } } };
+      expect(effectiveChoiceValues({ blocks: reopened.blocks, state })).toEqual({ "2026-12-28": "WORK", "2026-12-29": "WORK" });
+    });
+    it("그려 둔 값도 고른 값도 없는 칸은 비어 있다 — 지어내지 않는다", () => {
+      const state = { values: { "d_2026-12-28": { vac_pick: { selected_option: { value: "LEAVE" } } } } };
+      expect(effectiveChoiceValues({ blocks: view.blocks, state })).toEqual({ "2026-12-28": "LEAVE" });
+      expect(effectiveChoiceValues({ blocks: view.blocks, state: { values: {} } })).toEqual({});
+    });
+    it("선택 칸이 아닌 블록·모르는 값은 읽지 않는다", () => {
+      const blocks = [
+        { type: "input", block_id: "d_2026-12-28", element: { type: "radio_buttons", action_id: "vac_pick", initial_option: { value: "MAYBE" } } },
+        { type: "input", block_id: "signed_name", element: { type: "plain_text_input", action_id: "v", initial_value: "LEAVE" } },
+        { type: "section", block_id: "d_2026-12-30", text: { type: "mrkdwn", text: "선택 대상 아님" } },
+      ];
+      expect(effectiveChoiceValues({ blocks, state: { values: {} } })).toEqual({});
+    });
+  });
+
   it("선택값·미선택 오류를 읽는다", () => {
     const vals = readChoiceValues({ state: { values: { "d_2026-12-28": { vac_pick: { selected_option: { value: "WORK" } } }, "d_2026-12-29": { vac_pick: { selected_option: null } } } } });
     expect(vals).toEqual({ "2026-12-28": "WORK" });
@@ -122,6 +226,25 @@ describe("서명 모달", () => {
   });
   it("확인 항목 문구는 슬랙 선택지 한도(75자) 안", () => {
     for (const c of CHECK_ITEMS) expect(c.label.length).toBeLessThanOrEqual(75);
+  });
+  it("맨 위에 '아직 제출 전' 이라고 적는다 — 미리보기를 접수증으로 읽지 않게", () => {
+    const first = JSON.stringify(v.blocks[0]);
+    expect(first).toContain("아직 제출되지 않았습니다");
+    expect(first).toContain(`「${SIGN_SUBMIT_LABEL}」`);
+    expect(v.submit.text).toBe(SIGN_SUBMIT_LABEL);
+  });
+  // 성명을 적고 나면 눈은 창의 맨 끝에 있다 — 거기서 무엇을 누를지, 그 버튼이 어디 있는지 한 번 더 적는다.
+  // 제출 버튼은 슬랙이 본문 밖에 그리므로(PC 는 창 아래, 휴대폰은 화면 위일 수 있다) 한쪽만 적지 않는다.
+  it("맨 끝(성명 입력칸 뒤)에 무엇을 눌러야 접수되는지 적는다 — 버튼 자리는 한쪽만 단정하지 않는다", () => {
+    const nameAt = v.blocks.findIndex((b: any) => b.block_id === "signed_name");
+    const tail = JSON.stringify(v.blocks.slice(nameAt + 1));
+    expect(v.blocks.length).toBeGreaterThan(nameAt + 1);
+    expect(tail).toContain(`「${SIGN_SUBMIT_LABEL}」`);
+    expect(tail).toContain("접수");
+    expect(tail).toContain("휴대폰");
+    expect(tail).toContain("PC");
+    // 본문에는 제출 버튼을 따로 두지 않는다(서명값은 창의 제출로만 받는다)
+    expect(v.blocks.some((b: any) => b.type === "actions")).toBe(false);
   });
   it("서명 화면이 보여 준 잔여를 함께 싣는다 (제출 때 재검증)", () => {
     const meta = JSON.parse(v.private_metadata);
@@ -279,5 +402,85 @@ describe("3초 응답 — 처리 중 화면", () => {
     const n = noticeView("연차 잔여 부족", "본문", { close: "뒤로" });
     expect(n.close.text).toBe("뒤로");
     expect(n.external_id).toBeUndefined();
+  });
+});
+
+describe("문의 — 신청으로 오해하지 않게", () => {
+  const q = inquiryModalView(7);
+  it("제목·입력칸·버튼이 모두 '문의' 다", () => {
+    expect(q.title.text).toContain("문의");
+    expect(q.title.text.length).toBeLessThanOrEqual(24);
+    expect(q.submit.text).toContain("문의");
+    const input = q.blocks.find((b: any) => b.type === "input");
+    expect(input.label.text).toContain("문의");
+    expect(JSON.stringify(q)).not.toContain("확인 요청");
+  });
+  it("맨 위에 '여기에 적어도 신청은 접수되지 않는다' 를 적고, 돌아가는 길을 알려 준다", () => {
+    const first = JSON.stringify(q.blocks[0]);
+    expect(first).toContain("접수되지 않습니다");
+    expect(first).toContain(`「${NEXT_BUTTON_LABEL}」`); // 선택 화면의 버튼에 적힌 글자 그대로
+    expect(q.close.text).toBe("뒤로"); // 선택 화면 위에 쌓인 창이다
+  });
+  it("보낸 뒤 — 아직 제출하지 않은 사람에게는 그 사실과 할 일을 적는다", () => {
+    const r = inquiryResultView({ submitted: false });
+    const t = JSON.stringify(r.blocks);
+    expect(t).toContain("전달했습니다");
+    expect(t).toContain("아직 제출되지 않았습니다");
+    expect(t).toContain(`「${NEXT_BUTTON_LABEL}」`);
+    expect(t).toContain(`「${SIGN_SUBMIT_LABEL}」`);
+    expect(r.close.text).toBe("뒤로");
+    expect(r.title.text.length).toBeLessThanOrEqual(24);
+  });
+  it("보낸 뒤 — 이미 제출한 사람에게는 '제출되지 않았다' 고 적지 않는다(사실이 아니다)", () => {
+    const t = JSON.stringify(inquiryResultView({ submitted: true }).blocks);
+    expect(t).toContain("전달했습니다");
+    expect(t).not.toContain("아직 제출되지 않았습니다");
+    expect(t).toContain("그대로"); // 제출한 내용은 그대로다
+  });
+});
+
+// 문의를 신청으로 알고 끝낸 사람에게는 답변이 돌아오는 DM 이 바로잡을 자리다
+describe("문의 답변 DM — 아직 제출하지 않은 사람에게는 그 사실과 다시 여는 버튼을 함께 보낸다", () => {
+  const buttons = (m: { blocks: any[] }) => m.blocks.flatMap((b: any) => b.elements ?? []).filter((e: any) => e?.type === "button");
+  it("제출 전 — 답변 아래에 '아직 제출되지 않았다' 와 다시 여는 버튼", () => {
+    const m = inquiryAnswerDm({ question: "12/24 연차로\n신청합니다.", answer: "공고 창에서 제출해 주세요.", assignmentId: 7, pending: true });
+    const t = JSON.stringify(m.blocks);
+    expect(m.text).toContain("> 12/24 연차로\n> 신청합니다."); // 문의 원문을 인용으로
+    expect(m.text).toContain("공고 창에서 제출해 주세요.");
+    expect(t).toContain("아직 제출되지 않았습니다");
+    expect(t).toContain(`「${NEXT_BUTTON_LABEL}」`);
+    expect(t).toContain(`「${SIGN_SUBMIT_LABEL}」`);
+    expect(buttons(m).map((e: any) => [e.action_id, e.value])).toEqual([["vac_open", "7"]]);
+  });
+  it("이미 제출했거나 응답할 것이 없는 사람 — 답변만 보낸다(사실이 아닌 말을 붙이지 않는다)", () => {
+    const m = inquiryAnswerDm({ question: "근무 장소가 어디인가요?", answer: "본원입니다.", assignmentId: 7, pending: false });
+    expect(JSON.stringify(m.blocks)).not.toContain("제출되지 않았습니다");
+    expect(buttons(m)).toEqual([]);
+    expect(m.blocks).toHaveLength(1);
+  });
+  it("배정을 모르면 버튼을 만들지 않는다", () => {
+    expect(buttons(inquiryAnswerDm({ question: "q", answer: "a", assignmentId: null, pending: true }))).toEqual([]);
+  });
+});
+
+describe("확인 요청 DM — 임시저장만 한 사람에게는 '제출되지 않았다' 를 알린다", () => {
+  const lead = (x: { text: string; blocks: any[] }) => x.blocks[0].text.text as string;
+  it("고르기만 하고 제출하지 않은 사람", () => {
+    const m = noticeDmBlocks({ kind: "REMIND", head, assignmentId: 7, hasDraft: true });
+    expect(lead(m)).toContain("임시저장");
+    expect(lead(m)).toContain("제출되지 않았습니다");
+    expect(lead(m)).toContain(`「${NEXT_BUTTON_LABEL}」`);
+    expect(lead(m)).toContain(`「${SIGN_SUBMIT_LABEL}」`);
+    expect(lead(m)).toContain("문의"); // 문의만 남긴 것으로는 접수되지 않는다
+    // 어느 쪽을 골랐는지 말하지 않고, 어느 쪽을 권하지도 않는다
+    expect(lead(m)).not.toMatch(/연차를 (쓰|사용|신청)하(세요|시기)/);
+  });
+  it("아직 고르지 않은 사람에게는 예전 문구 그대로", () => {
+    const m = noticeDmBlocks({ kind: "REMIND", head, assignmentId: 7 });
+    expect(lead(m)).toContain("아직 선택하지 않은 날짜가 있습니다");
+    expect(lead(m)).not.toContain("임시저장");
+  });
+  it("처음 안내·변경 안내는 임시저장 여부와 무관하다", () => {
+    expect(lead(noticeDmBlocks({ kind: "NEW", head, assignmentId: 7, hasDraft: true }))).toContain("안내*가 도착했습니다");
   });
 });

@@ -9,7 +9,9 @@ import {
   APPLICATION_STATEMENT,
   CHECK_ITEMS,
   CONDITION_FIELDS,
+  NEXT_BUTTON_LABEL,
   NOTICE_BODY,
+  SIGN_SUBMIT_LABEL,
   dayLabel,
   isSelectable,
   overdraftNoticeFor,
@@ -72,6 +74,12 @@ export function noticeDmBlocks(args: {
   assignmentId: number;
   changes?: string[];
   needsReconfirm?: boolean;
+  /**
+   * 확인 요청(REMIND)을 받는 사람이 **고르기만 하고 제출하지 않은** 상태인가.
+   * 그 사람에게 「아직 선택하지 않은 날짜가 있습니다」라고 하면 사실과 다르다(골랐다) — 본인은 다 한 줄 안다.
+   * 무엇이 빠졌는지(제출)를 그대로 적는다. 어느 쪽을 골랐는지는 말하지 않고, 어느 쪽도 권하지 않는다.
+   */
+  hasDraft?: boolean;
 }): { text: string; blocks: any[] } {
   const { head } = args;
   const lead =
@@ -83,7 +91,11 @@ export function noticeDmBlocks(args: {
               ? "\n이미 제출하신 내용은 그대로 보관되며 확정된 연차도 자동으로 취소되지 않습니다. 바뀐 조건을 확인하고 *다시 확인·제출*해 주세요 — 이전 서명은 새 조건에 적용되지 않습니다."
               : ""
           }`
-        : "🔔 *근무 선택 및 연차 신청 응답 확인 요청* — 아직 선택하지 않은 날짜가 있습니다. 날짜별로 정상근무 또는 연차 신청 중 원하는 쪽을 골라 주세요.";
+        : args.hasDraft
+          ? "🔔 *근무 선택 및 연차 신청 — 아직 제출되지 않았습니다.*\n" +
+            `고른 내용이 *임시저장*만 되어 있습니다. 아래 버튼으로 다시 열면 고른 값이 채워져 있습니다 — 확인하고 날짜 선택 아래의 *「${NEXT_BUTTON_LABEL}」* 버튼을 눌러 주세요.\n` +
+            `연차 신청을 고른 날짜가 있으면 다음 화면에서 *「${SIGN_SUBMIT_LABEL}」* 까지 눌러야 접수됩니다. 문의만 남긴 것으로는 접수되지 않습니다.`
+          : "🔔 *근무 선택 및 연차 신청 응답 확인 요청* — 아직 선택하지 않은 날짜가 있습니다. 날짜별로 정상근무 또는 연차 신청 중 원하는 쪽을 골라 주세요.";
   const blocks: any[] = [md(lead), md(headLines(head))];
   if (args.kind === "CHANGED" && args.changes?.length)
     blocks.push(md(`*바뀐 내용*\n${args.changes.map((c) => `• ${c}`).join("\n")}`));
@@ -141,6 +153,11 @@ export function choiceModalView(args: {
   ownStatus: Record<string, string>;
   banner?: string | null;
   archived?: boolean;
+  /**
+   * 「다음 단계」 버튼을 눌렀는데 넘어가지 못한 까닭(아직 고르지 않은 날짜 등) — **그 버튼 바로 위**에 적는다.
+   * 창 맨 위(`banner`)에 적으면 버튼을 누른 사람 눈에는 보이지 않는다(창이 길어 아래로 내려와 있다).
+   */
+  nextNote?: string | null;
 }): any {
   const blocks: any[] = [];
   if (args.banner) blocks.push(md(`⚠️ ${args.banner}`));
@@ -149,6 +166,20 @@ export function choiceModalView(args: {
   if (args.head.extraNote) blocks.push(md(args.head.extraNote));
   blocks.push({ type: "divider" });
   blocks.push(md(`*${args.employeeName} 님의 정상근무 조건*\n${conditionText(args.condition)}`));
+  // 문의는 **안내·조건 옆**에 둔다. 예전에는 날짜 선택 바로 아래에 「안내 내용 확인 요청」 버튼으로 있었는데,
+  // 고른 다음에 눈이 가는 유일한 버튼이라 '신청 확인' 으로 읽혔다 — 연차를 고른 직원이 그 버튼으로 문의만 남기고
+  // 신청은 임시저장으로 남았다(2026-12, 실제로 겪었다). 이름도 '문의' 로 적고 그 자리에서 신청이 아님을 밝힌다.
+  blocks.push({
+    type: "section",
+    block_id: "vac_inquiry",
+    text: {
+      type: "mrkdwn",
+      text:
+        "근무 조건이 실제와 다르거나 이해되지 않는 점이 있으면 담당자에게 문의할 수 있습니다(동의·서명 불필요).\n" +
+        "_문의는 신청이 아닙니다 — 문의만으로는 근무 선택·연차 신청이 접수되지 않습니다._",
+    },
+    accessory: { type: "button", text: pt("담당자에게 문의"), action_id: "vac_inquiry_open", value: String(args.assignmentId) },
+  });
   const b = args.balance;
   blocks.push(
     ctx(
@@ -160,7 +191,8 @@ export function choiceModalView(args: {
     )
   );
   blocks.push({ type: "divider" });
-  blocks.push(md("*날짜별 선택* — 날짜마다 정상근무 또는 연차 신청을 골라 주세요. 고른 내용은 바로 임시저장됩니다."));
+  // 「고른 내용은 바로 임시저장됩니다」는 다 된 것으로 읽힌다 — 무엇을 눌러야 접수되는지는 선택 바로 뒤에 적는다
+  blocks.push(md("*날짜별 선택* — 날짜마다 정상근무 또는 연차 신청 중 하나를 골라 주세요."));
 
   for (const i of args.infos) {
     const hours = i.hours ? ` · 근무 ${i.hours}` : "";
@@ -188,24 +220,28 @@ export function choiceModalView(args: {
   }
 
   blocks.push({ type: "divider" });
-  blocks.push({
-    type: "actions",
-    block_id: "vac_inquiry",
-    elements: [
-      {
-        type: "button",
-        text: pt("안내 내용 확인 요청"),
-        action_id: "vac_inquiry_open",
-        value: String(args.assignmentId),
-      },
-    ],
-  });
-  blocks.push(
-    ctx(
-      "근무 조건이 실제와 다르거나 이해되지 않으면 *안내 내용 확인 요청*을 남겨 주세요. 문의에는 동의나 서명이 필요 없습니다.\n" +
-        "연차를 쓰지 않는 이유나 휴가 사유는 적지 않아도 됩니다."
-    )
-  );
+  // 고른 다음에 눈이 가는 자리(선택 바로 아래)에는 **다음 단계로 가는 버튼 하나만** 둔다(테스트로 못박음).
+  // 슬랙 창의 제출 버튼(「다음」)은 본문 밖에 그려져 기기마다 자리가 다르다(PC 는 창 아래, 휴대폰은 화면 위일 수
+  // 있다) — 고른 자리에서는 안 보이고, 그 자리에 다른 버튼이 있으면 그것을 누른다(문의 버튼이 그랬다).
+  // 그래서 같은 일을 하는 버튼을 본문에 직접 둔다(`vac_next` — 창의 「다음」과 같은 길을 탄다).
+  // 고르는 즉시 임시저장되지만 그것은 접수가 아니다. 두 선택지 모두에 해당하는 말이라 어느 쪽도 떠밀지 않는다.
+  if (!args.archived) {
+    blocks.push(
+      md(
+        `👇 *다 골랐으면 바로 아래의 「${NEXT_BUTTON_LABEL}」 버튼을 눌러 주세요.*\n` +
+          "고르기만 해서는 접수되지 않습니다(임시로만 저장됩니다).\n" +
+          `• 연차 신청을 고른 날짜가 있으면 — 다음 화면에서 *「${SIGN_SUBMIT_LABEL}」* 까지 눌러야 신청이 접수됩니다.\n` +
+          "• 정상근무만 골랐으면 — 이 버튼으로 바로 기록됩니다."
+      )
+    );
+    if (args.nextNote) blocks.push(md(`⚠️ *${args.nextNote}*`));
+    blocks.push({
+      type: "actions",
+      block_id: "vac_next",
+      elements: [{ type: "button", style: "primary", text: pt(NEXT_BUTTON_LABEL), action_id: "vac_next", value: String(args.assignmentId) }],
+    });
+    blocks.push(ctx("이 창의 「다음」 버튼을 눌러도 같습니다. 연차를 쓰지 않는 이유나 휴가 사유는 적지 않아도 됩니다."));
+  } else blocks.push(ctx("연차를 쓰지 않는 이유나 휴가 사유는 적지 않아도 됩니다."));
 
   return {
     type: "modal",
@@ -228,6 +264,25 @@ export function readChoiceValues(view: any): Record<string, string> {
     if (val === "WORK" || val === "LEAVE") out[blockId.slice(2)] = val;
   }
   return out;
+}
+
+/**
+ * 화면에 **보이는** 선택 — 그려 둔 값(되살린 선택 `initial_option`) 위에 방금 고른 값을 얹는다.
+ *
+ * 본문 버튼·고르기 이벤트(block_actions)가 싣는 `state.values` 는 손대지 않은 칸을 빠뜨릴 수 있다. 그 값만 읽으면
+ * 다시 열어 되살린 선택을 그대로 두고 「다음 단계」를 누른 사람이 '아직 고르지 않았다' 로 막히고, 한 칸만 바꾼
+ * 임시저장이 나머지 칸을 지운다. 선택지는 한 번 고르면 비울 수 없으므로(라디오) 그려 둔 값은 손대지 않는 한
+ * 그대로 화면에 있다 — 그래서 바닥에 깔아도 틀리지 않는다. 화면에 없는 값은 지어내지 않는다.
+ */
+export function effectiveChoiceValues(view: any): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const b of view?.blocks ?? []) {
+    if (b?.type !== "input" || typeof b.block_id !== "string" || !b.block_id.startsWith("d_")) continue;
+    if (b.element?.type !== "radio_buttons") continue;
+    const val = b.element?.initial_option?.value;
+    if (val === "WORK" || val === "LEAVE") out[b.block_id.slice(2)] = val;
+  }
+  return { ...out, ...readChoiceValues(view) };
 }
 
 /**
@@ -295,7 +350,16 @@ export function signModalView(args: {
   const leaveRows = p.rows.filter((r) => r.choice === "LEAVE");
   const total = leaveRows.reduce((a, r) => a + r.days, 0);
   const blocks: any[] = [];
+  // 미리보기는 신청서 모양이라 접수증으로 읽히기 쉽다 — 맨 위에 아직 제출 전임과 남은 할 일을 적는다
+  // (다시 서명받는 화면은 배너가 같은 말을 한다)
   if (args.banner) blocks.push(md(`⚠️ ${args.banner}`));
+  else
+    blocks.push(
+      md(
+        "✍️ *마지막 단계입니다 — 아직 제출되지 않았습니다.*\n" +
+          `아래 내용을 확인하고, 확인 항목 3가지에 체크 · 성명을 입력한 뒤 이 창의 *「${SIGN_SUBMIT_LABEL}」* 버튼을 눌러야 신청이 접수됩니다.`
+      )
+    );
   blocks.push(
     md(
       `*연차유급휴가 신청서 (미리보기)*\n` +
@@ -362,6 +426,16 @@ export function signModalView(args: {
     hint: pt("슬랙 본인 계정으로 제출되며, 입력한 성명·확인 항목·제출 시각이 신청서에 함께 기록됩니다."),
     element: { type: "plain_text_input", action_id: "v", placeholder: pt("성명을 입력하세요") },
   });
+  // 성명을 적고 나면 눈은 창의 맨 끝에 있다 — 무엇을 눌러야 접수되는지 거기에 한 번 더 적는다.
+  // 제출 버튼은 슬랙이 본문 **밖**에 그려 기기마다 자리가 다르다 — 한쪽만 적으면 다른 쪽에서는 못 찾는다.
+  // (본문에 제출 버튼을 따로 두지는 않는다 — 서명값은 창의 제출로만 받는다. 본문 버튼으로 온 요청이 입력 중인
+  //  성명을 온전히 싣는지 확인하지 못했다.)
+  blocks.push(
+    md(
+      `☝️ *여기까지 입력했으면 이 창의 「${SIGN_SUBMIT_LABEL}」 버튼을 눌러 주세요 — 눌러야 접수됩니다.*\n` +
+        "버튼은 이 창의 가장자리에 있습니다 — 보이지 않으면 PC 는 창 맨 아래, 휴대폰은 화면 맨 위(또는 맨 아래)를 확인해 주세요."
+    )
+  );
   return {
     type: "modal",
     callback_id: "vac_sign",
@@ -372,7 +446,7 @@ export function signModalView(args: {
       s: [p.balance.remaining, p.balance.pending, p.balance.adding, p.balance.releasing, p.balance.after, p.balance.shortage],
     }),
     title: pt("연차 신청서 확인·서명"),
-    submit: pt("서명하고 제출"),
+    submit: pt(SIGN_SUBMIT_LABEL),
     close: pt("뒤로"),
     blocks: blocks.slice(0, 100),
   };
@@ -451,24 +525,80 @@ export function receiptDmBlocks(args: {
   };
 }
 
+/**
+ * 문의 창 — 선택 화면 위에 쌓인다.
+ *
+ * 예전 이름은 「안내 내용 확인 요청」·입력칸은 「확인하고 싶은 내용」이었다. '확인 요청' 이 **신청을 확인해 달라**는
+ * 말로 읽혀, 연차를 고른 직원이 여기에 「연차 신청합니다」라고 적어 보내고 끝난 줄 알았다(신청은 접수되지 않았다).
+ * 제목·입력칸·버튼을 모두 '문의' 로 적고, 맨 위에 여기서는 신청이 접수되지 않는다는 것과 돌아가는 길을 적는다.
+ */
 export function inquiryModalView(assignmentId: number): any {
   return {
     type: "modal",
     callback_id: "vac_inquiry_submit",
     private_metadata: JSON.stringify({ aid: assignmentId }),
-    title: pt("안내 내용 확인 요청"),
-    submit: pt("보내기"),
-    close: pt("취소"),
+    title: pt("담당자에게 문의"),
+    submit: pt("문의 보내기"),
+    close: pt("뒤로"),
     blocks: [
-      md("공고 내용과 실제 근무 가능 여부가 다르거나 이해되지 않는 부분을 적어 주세요. 담당자에게 전달되며, 연차 신청이나 동의로 처리되지 않습니다."),
+      md(
+        "⚠️ *이 창은 문의입니다 — 여기에 적은 내용으로는 근무 선택·연차 신청이 접수되지 않습니다.*\n" +
+          `신청하려면 *뒤로* 를 눌러 날짜를 고른 뒤 그 아래의 *「${NEXT_BUTTON_LABEL}」* 버튼을 눌러 주세요.`
+      ),
+      md("공고 내용과 실제 근무 가능 여부가 다르거나 이해되지 않는 부분을 적어 주세요. 담당자에게 전달되고 답변은 DM 으로 드립니다."),
       {
         type: "input",
         block_id: "msg",
-        label: pt("확인하고 싶은 내용"),
+        label: pt("문의 내용"),
         element: { type: "plain_text_input", action_id: "v", multiline: true, max_length: 1000 },
       },
     ],
   };
+}
+
+/**
+ * 문의를 보낸 뒤의 화면. **아직 제출하지 않은 사람에게는 그 사실과 할 일을 적는다** — 「전달했습니다」만 보면
+ * 신청까지 끝난 줄 안다. 이미 제출한 사람에게 '제출되지 않았다' 고 적으면 사실이 아니므로 갈라 적는다.
+ */
+export function inquiryResultView(args: { submitted: boolean }): any {
+  return {
+    type: "modal",
+    title: pt("문의 전달 완료"),
+    close: pt("뒤로"),
+    blocks: [
+      md("✅ *문의를 담당자에게 전달했습니다.* 답변은 DM 으로 드립니다."),
+      md(
+        args.submitted
+          ? "이미 제출하신 근무 선택·연차 신청은 그대로입니다 — 문의로 바뀌는 것은 없습니다."
+          : "⚠️ *근무 선택·연차 신청은 아직 제출되지 않았습니다.* 문의만으로는 접수되지 않습니다.\n" +
+              `*뒤로* 를 눌러 날짜를 고른 뒤 그 아래의 *「${NEXT_BUTTON_LABEL}」* 버튼을 눌러 주세요(연차 신청을 고른 날짜가 있으면 다음 화면에서 *「${SIGN_SUBMIT_LABEL}」* 까지).`
+      ),
+    ],
+  };
+}
+
+/**
+ * 문의 답변 DM. 문의한 사람이 **아직 제출하지 않았으면** 그 사실과 다시 여는 버튼을 함께 보낸다 —
+ * 문의를 신청으로 알고 끝낸 사람에게는 답변이 돌아오는 이 DM 이 바로잡을 자리다. 제출했거나 응답할 것이
+ * 없는 사람(대상에서 빠짐·고를 날짜 없음·보관된 공고)에게는 답변만 보낸다 — 사실이 아닌 말을 붙이지 않는다.
+ */
+export function inquiryAnswerDm(args: { question: string; answer: string; assignmentId: number | null; pending: boolean }): { text: string; blocks: any[] } {
+  const text = `📨 방학 근무·연차 공고 문의에 대한 답변입니다.\n> ${args.question.replace(/\n/g, "\n> ")}\n\n${args.answer}`;
+  const blocks: any[] = [md(text)];
+  if (args.pending && args.assignmentId) {
+    blocks.push(
+      md(
+        "⚠️ *근무 선택·연차 신청은 아직 제출되지 않았습니다.* 문의와 답변만으로는 접수되지 않습니다.\n" +
+          `아래 버튼으로 다시 열어 날짜를 고른 뒤 그 아래의 *「${NEXT_BUTTON_LABEL}」* 버튼을 눌러 주세요(연차 신청을 고른 날짜가 있으면 다음 화면에서 *「${SIGN_SUBMIT_LABEL}」* 까지).`
+      )
+    );
+    blocks.push({
+      type: "actions",
+      block_id: `vac_answer_${args.assignmentId}`,
+      elements: [{ type: "button", text: pt("근무 선택 및 연차 신청"), action_id: "vac_open", value: String(args.assignmentId) }],
+    });
+  }
+  return { text, blocks };
 }
 
 /* ============================== 결재 ============================== */

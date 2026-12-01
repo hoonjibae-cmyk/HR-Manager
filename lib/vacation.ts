@@ -789,11 +789,23 @@ export const ASSIGNMENT_STATE_LABEL: Record<AssignmentState, string> = {
 };
 
 /**
+ * 직원이 눌러야 하는 두 버튼의 이름 — 직원 화면(슬랙)·확인 요청 DM·관리자 화면의 안내가 **같은 글자**를 쓴다.
+ * 안내는 「다음」을 누르라고 하는데 버튼에는 다른 말이 적혀 있으면 그 안내는 없느니만 못하다.
+ * - `NEXT_BUTTON_LABEL`: 날짜 선택 **바로 아래** 본문에 두는 버튼(창의 「다음」과 같은 일을 한다).
+ * - `SIGN_SUBMIT_LABEL`: 서명 화면의 제출 버튼(슬랙 창의 제출 버튼이라 24자 한도).
+ */
+export const NEXT_BUTTON_LABEL = "선택 완료 · 다음 단계로";
+export const SIGN_SUBMIT_LABEL = "서명하고 제출";
+/** 접수되려면 본인이 무엇을 눌러야 하는가 — 관리자 화면·담당자 DM 이 같은 말로 적는다 */
+export const SUBMIT_PATH_HINT = `본인이 공고 창에서 날짜를 고른 뒤 「${NEXT_BUTTON_LABEL}」 버튼(연차 신청이 있으면 이어서 「${SIGN_SUBMIT_LABEL}」)까지 눌러야 접수됩니다.`;
+
+/**
  * 「임시저장」이 무슨 뜻인지 — 현황 화면이 그 상태 옆에 그대로 적는다.
  * 이름만으로는 '거의 다 된 것' 으로 읽혀, 신청을 마친 줄 아는 직원이 미제출로 남아 있어도 알아채지 못했다.
+ * ⚠ **날짜를 고르는 순간** 저장된다(다음 단계 버튼을 눌렀는지와 무관하다) — 「다음까지 눌렀다」고 적지 않는다.
  */
 export const DRAFT_STATE_HINT =
-  "날짜를 고르고 「다음」까지 눌렀지만 서명·제출이 접수되지 않았습니다 — 연차·근무 선택으로 처리되지 않습니다.";
+  "날짜를 고르기만 한 상태입니다(고르는 즉시 임시로 저장됩니다) — 제출이 접수되지 않아 연차·근무 선택으로 처리되지 않았습니다.";
 
 export function assignmentState(a: {
   removed: boolean;

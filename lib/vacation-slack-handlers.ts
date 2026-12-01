@@ -13,9 +13,10 @@ import { refreshHomeTab } from "./home-tab";
 import { dayLabel, leaveDates, sanitizeChoices, unselectedDates } from "./vacation";
 import {
   choiceModalView,
+  effectiveChoiceValues,
   inquiryModalView,
+  inquiryResultView,
   missingChoiceErrors,
-  readChoiceValues,
   readSignValues,
   rejectReasonModal,
   noticeView,
@@ -58,9 +59,10 @@ function messageView(title: string, text: string) {
   };
 }
 
-async function choiceView(assignmentId: number, userId: string, banner?: string | null, choices?: Record<string, string>) {
+async function choiceView(assignmentId: number, userId: string, banner?: string | null, choices?: Record<string, string>, nextNote?: string | null) {
   const v = await employeeView(assignmentId, userId);
   return choiceModalView({
+    nextNote,
     assignmentId,
     versionId: v.version.id,
     head: v.head,
@@ -135,7 +137,8 @@ export async function handleVacationSubmission(payload: any): Promise<Response |
       // 않는 검사만 하고, 조회·서명 화면 준비는 '처리 중' 화면을 먼저 띄운 뒤 뒤에서 끝낸다.
       const aid = Number(meta.aid);
       const vid = Number(meta.vid);
-      const raw = readChoiceValues(view);
+      // 화면에 보이는 선택으로 읽는다 — 다시 열어 되살린 선택을 건드리지 않고 낸 사람이 '미선택' 으로 막히지 않게
+      const raw = effectiveChoiceValues(view);
       const missing = selectableDatesInView(view).filter((d) => !raw[d]);
       if (missing.length) {
         waitUntil(saveChoiceDraft(aid, userId, vid, raw).catch(() => {}));
@@ -144,40 +147,11 @@ export async function handleVacationSubmission(payload: any): Promise<Response |
       const externalId = newExternalId(aid);
       if (!Object.values(raw).includes("LEAVE")) {
         // 정상근무만 — 서명 없이 선택 결과만 남긴다. 이 화면 자리에서 결과로 바뀐다
-        waitUntil(
-          finishInView({ view_id: view.id }, userId, async () =>
-            viewForOutcome(
-              await submitChoices({ assignmentId: aid, slackUserId: userId, versionId: vid, choices: raw, idempotencyKey: `choice:${view.id}:${view.hash}` })
-            )
-          )
-        );
-        return json({ response_action: "update", view: waitingView("근무 선택 기록 중", "선택을 기록하고 있습니다. 잠시만 기다려 주세요 — 창을 닫아도 기록은 계속됩니다.", externalId) });
+        waitUntil(finishInView({ view_id: view.id }, userId, () => workOnlyResult(aid, vid, raw, view, userId)));
+        return json({ response_action: "update", view: workOnlyWaiting(externalId) });
       }
-      waitUntil(
-        finishInView({ external_id: externalId }, userId, async () => {
-          const v = await employeeView(aid, userId);
-          if (v.version.id !== vid) {
-            // 뒤에 깔린 선택 화면도 새 판으로 갈아 둔다 — '뒤로' 를 누르면 바로 바뀐 내용이 보인다
-            await slackCall("views.update", {
-              view_id: view.id,
-              view: await choiceView(aid, userId, `공고가 제${v.version.version}판으로 변경되었습니다. 바뀐 내용을 확인하고 다시 골라 주세요.`),
-            }).catch(() => {});
-            return noticeView("공고 변경", `공고가 제${v.version.version}판으로 변경되었습니다. *뒤로* 를 눌러 바뀐 내용을 확인하고 다시 골라 주세요. 아무것도 제출되지 않았습니다.`, { close: "뒤로" });
-          }
-          await saveChoiceDraft(aid, userId, vid, raw, v);
-          const clean = sanitizeChoices(raw, v.infos);
-          const left = unselectedDates(clean, v.infos);
-          if (left.length)
-            return noticeView("선택 확인", `선택할 수 있는 날짜가 바뀌었습니다: ${left.map(dayLabel).join(", ")}. *뒤로* 를 눌러 다시 확인해 주세요. 아무것도 제출되지 않았습니다.`, { close: "뒤로" });
-          const { balance } = balanceFor(v, clean);
-          // 휴가일 기준으로도 넘으면 막지 않고 서명 화면에서 초과사용 동의를 받는다. 연차 미적용 직원만 여기서 막는다
-          if (balance.shortage > 0 && !v.summary.eligible)
-            return noticeView("연차 잔여 부족", `${shortageText(balance)}\n\n*뒤로* 를 눌러 선택을 바꿔 주세요. 아무것도 제출되지 않았습니다.`, { close: "뒤로" });
-          const { preview } = await signPreview(v, clean);
-          return signModalView({ assignmentId: aid, versionId: v.version.id, choices: clean, preview });
-        })
-      );
-      return json({ response_action: "push", view: waitingView("연차 신청서 확인·서명", "신청서 미리보기를 준비하고 있습니다. 잠시만 기다려 주세요.", externalId) });
+      waitUntil(finishInView({ external_id: externalId }, userId, () => signStepView(aid, vid, raw, userId, view.id)));
+      return json({ response_action: "push", view: signStepWaiting(externalId) });
     }
 
     if (cb === "vac_sign") {
@@ -230,11 +204,12 @@ export async function handleVacationSubmission(payload: any): Promise<Response |
       const msg = String(view.state?.values?.msg?.v?.value ?? "");
       waitUntil(
         finishInView({ view_id: view.id }, userId, async () => {
-          await createInquiry(Number(meta.aid), userId, msg);
-          return messageView("확인 요청 전달", "✅ 담당자에게 전달했습니다. 답변은 DM 으로 드립니다.\n문의는 연차 신청이나 동의로 처리되지 않습니다.");
+          const q = await createInquiry(Number(meta.aid), userId, msg);
+          // 「전달했습니다」만 보면 신청까지 끝난 줄 안다 — 아직 제출하지 않은 사람에게는 그 사실과 할 일을 적는다
+          return inquiryResultView({ submitted: q.submitted });
         })
       );
-      return json({ response_action: "update", view: waitingView("확인 요청 전달 중", "담당자에게 전달하고 있습니다. 잠시만 기다려 주세요.", newExternalId(Number(meta.aid))) });
+      return json({ response_action: "update", view: waitingView("문의 전달 중", "문의를 담당자에게 전달하고 있습니다. 잠시만 기다려 주세요.", newExternalId(Number(meta.aid))) });
     }
 
     if (cb === "vac_reject_submit") {
@@ -273,6 +248,62 @@ export async function handleVacationSubmission(payload: any): Promise<Response |
     return json({ response_action: "update", view: messageView("처리하지 못했습니다", `처리 중 오류가 났습니다. 아무것도 바뀌지 않았을 수 있으니 안내 DM 의 버튼으로 다시 열어 확인해 주세요.\n(${String(e?.message ?? e).slice(0, 200)})`) });
   }
   return null;
+}
+
+/* ---- 선택 화면에서 다음 단계로 — 창의 「다음」(제출)과 본문의 「다음 단계」 버튼이 **같은 함수**를 탄다 ----
+ * 둘을 따로 짜면 한쪽만 고쳐져 같은 화면에서 누른 버튼에 따라 결과가 갈린다. */
+
+const workOnlyWaiting = (externalId: string) =>
+  waitingView("근무 선택 기록 중", "선택을 기록하고 있습니다. 잠시만 기다려 주세요 — 창을 닫아도 기록은 계속됩니다.", externalId);
+const signStepWaiting = (externalId: string) =>
+  waitingView("연차 신청서 확인·서명", "신청서 미리보기를 준비하고 있습니다. 잠시만 기다려 주세요.", externalId);
+
+/** 정상근무만 고른 제출 — 서명 없이 선택 결과만 남긴다. 두 버튼을 다 눌러도 한 번만 접수된다(같은 키). */
+async function workOnlyResult(aid: number, vid: number, raw: Record<string, string>, view: any, userId: string): Promise<any> {
+  return viewForOutcome(
+    await submitChoices({ assignmentId: aid, slackUserId: userId, versionId: vid, choices: raw, idempotencyKey: `choice:${view.id}:${view.hash}` })
+  );
+}
+
+/** 연차를 고른 날짜가 있을 때의 다음 화면 — 서명 화면, 또는 거기까지 못 가는 까닭 */
+async function signStepView(aid: number, vid: number, raw: Record<string, string>, userId: string, choiceViewId: string): Promise<any> {
+  const v = await employeeView(aid, userId);
+  if (v.version.id !== vid) {
+    // 뒤에 깔린 선택 화면도 새 판으로 갈아 둔다 — '뒤로' 를 누르면 바로 바뀐 내용이 보인다
+    await slackCall("views.update", {
+      view_id: choiceViewId,
+      view: await choiceView(aid, userId, `공고가 제${v.version.version}판으로 변경되었습니다. 바뀐 내용을 확인하고 다시 골라 주세요.`),
+    }).catch(() => {});
+    return noticeView("공고 변경", `공고가 제${v.version.version}판으로 변경되었습니다. *뒤로* 를 눌러 바뀐 내용을 확인하고 다시 골라 주세요. 아무것도 제출되지 않았습니다.`, { close: "뒤로" });
+  }
+  await saveChoiceDraft(aid, userId, vid, raw, v);
+  const clean = sanitizeChoices(raw, v.infos);
+  const left = unselectedDates(clean, v.infos);
+  if (left.length)
+    return noticeView("선택 확인", `선택할 수 있는 날짜가 바뀌었습니다: ${left.map(dayLabel).join(", ")}. *뒤로* 를 눌러 다시 확인해 주세요. 아무것도 제출되지 않았습니다.`, { close: "뒤로" });
+  const { balance } = balanceFor(v, clean);
+  // 휴가일 기준으로도 넘으면 막지 않고 서명 화면에서 초과사용 동의를 받는다. 연차 미적용 직원만 여기서 막는다
+  if (balance.shortage > 0 && !v.summary.eligible)
+    return noticeView("연차 잔여 부족", `${shortageText(balance)}\n\n*뒤로* 를 눌러 선택을 바꿔 주세요. 아무것도 제출되지 않았습니다.`, { close: "뒤로" });
+  const { preview } = await signPreview(v, clean);
+  return signModalView({ assignmentId: aid, versionId: v.version.id, choices: clean, preview });
+}
+
+/**
+ * 본문의 「다음 단계」 버튼을 눌렀는데 넘어가지 못했을 때 — 선택 화면을 그 까닭과 함께 다시 그린다.
+ * 까닭은 **버튼 바로 위**에 적는다(`nextNote`). 버튼 이벤트에는 입력칸 밑에 오류를 다는 길이 없다.
+ * 고른 값은 그대로 둔다(화면에 보이던 선택을 되살린다).
+ */
+async function redrawChoiceWithNote(viewId: string, aid: number, userId: string, raw: Record<string, string>, note: string) {
+  try {
+    const res: any = await slackCall("views.update", { view_id: viewId, view: await choiceView(aid, userId, undefined, raw, note) });
+    if (res?.ok) return;
+    console.error("방학 근무·연차 선택 화면 갱신 실패:", res?.error);
+  } catch (e) {
+    console.error("방학 근무·연차 선택 화면 갱신 실패:", e);
+  }
+  // 창을 못 고쳤으면(그새 닫았거나 권한이 없음) DM 으로라도 알린다 — 눌렀는데 아무 일도 없으면 다 된 줄 안다
+  await slackCall("chat.postMessage", { channel: userId, text: `방학 근무·연차: ${note}` }).catch(() => {});
 }
 
 function viewForOutcome(out: SubmitOutcome): any {
@@ -337,7 +368,7 @@ async function canDecide(submissionId: number, userId: string, pre: boolean): Pr
 
 /* ============================== 버튼 ============================== */
 
-const VAC_ACTIONS = ["vac_open", "vac_pick", "vac_inquiry_open", "vac_doc", "vac_approve", "vac_reject", "vac_pre_approve", "vac_pre_reject"];
+const VAC_ACTIONS = ["vac_open", "vac_pick", "vac_next", "vac_inquiry_open", "vac_doc", "vac_approve", "vac_reject", "vac_pre_approve", "vac_pre_reject"];
 
 export async function handleVacationAction(payload: any, origin: string): Promise<Response | null> {
   const action = payload.actions?.[0];
@@ -370,12 +401,52 @@ export async function handleVacationAction(payload: any, origin: string): Promis
     }
 
     if (action.action_id === "vac_pick") {
-      // 고르는 즉시 임시저장 — 최종 제출과는 따로 둔다
+      // 고르는 즉시 임시저장 — 최종 제출과는 따로 둔다. 손대지 않은 칸(되살린 선택)이 빠지지 않게 화면 값으로 읽는다
       let meta: any = {};
       try {
         meta = JSON.parse(payload.view?.private_metadata || "{}");
       } catch {}
-      waitUntil(saveChoiceDraft(Number(meta.aid), userId, Number(meta.vid), readChoiceValues(payload.view)).catch(() => {}));
+      waitUntil(saveChoiceDraft(Number(meta.aid), userId, Number(meta.vid), effectiveChoiceValues(payload.view)).catch(() => {}));
+      return ok();
+    }
+
+    if (action.action_id === "vac_next") {
+      // 날짜 선택 바로 아래의 「다음 단계」 버튼 — 창의 「다음」(제출)과 같은 일을 한다.
+      // 창의 제출 버튼은 본문 밖(PC 는 창 아래, 휴대폰은 화면 위)에 있어 고른 자리에서는 안 보일 수 있다.
+      // 예전에는 그 자리에 문의 버튼만 있어서, 연차를 고른 직원이 그것을 누르고 끝난 줄 알았다(2026-12).
+      const view = payload.view;
+      let meta: any = {};
+      try {
+        meta = JSON.parse(view?.private_metadata || "{}");
+      } catch {}
+      const aid = Number(meta.aid);
+      const vid = Number(meta.vid);
+      if (!view?.id || !aid) return ok();
+      const raw = effectiveChoiceValues(view);
+      const missing = selectableDatesInView(view).filter((d) => !raw[d]);
+      if (missing.length) {
+        waitUntil(
+          (async () => {
+            await saveChoiceDraft(aid, userId, vid, raw).catch(() => {});
+            await redrawChoiceWithNote(view.id, aid, userId, raw, `아직 고르지 않은 날짜가 있습니다: ${missing.map(dayLabel).join(", ")} — 날짜마다 하나씩 고른 뒤 다시 눌러 주세요.`);
+          })()
+        );
+        return ok();
+      }
+      if (!Object.values(raw).includes("LEAVE")) {
+        // 정상근무만 — 이 화면 자리에서 '기록 중' → 결과로 바뀐다(창의 「다음」과 같다)
+        await slackCall("views.update", { view_id: view.id, view: workOnlyWaiting(newExternalId(aid)) }).catch(() => {});
+        waitUntil(finishInView({ view_id: view.id }, userId, () => workOnlyResult(aid, vid, raw, view, userId)));
+        return ok();
+      }
+      // 연차가 있으면 서명 화면을 위에 쌓는다. trigger_id 는 3초면 만료되므로 처리 중 창부터 쌓고 내용은 뒤에서 채운다
+      const pushed: any = await slackCall("views.push", { trigger_id: payload.trigger_id, view: signStepWaiting(newExternalId(aid)) }).catch((e) => ({ ok: false, error: String(e) }));
+      if (!pushed?.ok || !pushed.view?.id) {
+        console.error("방학 근무·연차 서명 창 열기 실패:", pushed?.error);
+        waitUntil(redrawChoiceWithNote(view.id, aid, userId, raw, "다음 화면을 열지 못했습니다 — 버튼을 한 번 더 눌러 주세요. 아직 제출되지 않았습니다."));
+        return ok();
+      }
+      waitUntil(finishInView({ view_id: pushed.view.id }, userId, () => signStepView(aid, vid, raw, userId, view.id)));
       return ok();
     }
 
