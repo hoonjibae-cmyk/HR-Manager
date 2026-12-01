@@ -36,6 +36,28 @@ function fake() {
   return{db,state,source,deps,open,save};
 }
 describe('매출 검토·최종확정',()=>{
+  it('수업 0회·매출 0원은 신규 검토에서 자동 확인하며 비고 없이 0원으로 확정할 수 있다',async()=>{
+    const f=fake();Object.assign(f.source.rows[0],{sessions:0,settledBilled:0,examCredit:0,expectedRevenue:0,suggestedRevenue:0,requiresManual:true});
+    f.state.receipt.snapshot.students[0].sessions=0;
+    const d=await f.open();expect(d.review.rows[0]).toMatchObject({amount:0,reviewed:true,note:''});
+    await f.save(true,{rows:[{studentId:1,amount:0,note:'',reviewed:false}]});
+    expect(f.state.review.status).toBe('CONFIRMED');expect(f.state.review.rows[0].reviewed).toBe(true);
+    expect(f.state.roster[0].revenue).toBe(0);expect(f.state.roster[0].sessions).toBe(0);
+  });
+  it('기존 임시 검토의 0회·0원도 새로 불러오기 없이 적용하고 금액·비고·버전은 보존한다',async()=>{
+    const f=fake();await f.open();Object.assign(f.state.review.sourceSnapshot.rows[0],{sessions:0,settledBilled:0,examCredit:0,expectedRevenue:0,suggestedRevenue:0,requiresManual:true});
+    f.state.review.rows[0]={studentId:1,amount:0,note:'기존 비고',reviewed:false};const version=f.state.review.version;
+    const d=await f.open();expect(d.review.rows[0]).toEqual({studentId:1,amount:0,note:'기존 비고',reviewed:true});
+    expect(d.review.version).toBe(version);expect(f.state.review.rows[0].reviewed).toBe(false);
+    expect(f.db.studentCardRevenueReview.upsert).toHaveBeenCalledTimes(1);expect(f.deps.calculate).not.toHaveBeenCalled();
+  });
+  it('수업 0회라도 실제 청구액 또는 수동 입력액이 있으면 확인을 유지한다',async()=>{
+    const f=fake();Object.assign(f.source.rows[0],{sessions:0,expectedRevenue:0});await f.open();
+    expect(f.state.review.rows[0].reviewed).toBe(false);
+    await expect(f.save(true,{rows:[{studentId:1,amount:380000,note:'',reviewed:false}]})).rejects.toMatchObject({status:400});
+    const g=fake();Object.assign(g.source.rows[0],{sessions:0,settledBilled:0,examCredit:0,expectedRevenue:0,suggestedRevenue:0,requiresManual:true});await g.open();
+    await expect(g.save(true,{rows:[{studentId:1,amount:10000,note:'',reviewed:true}]})).rejects.toMatchObject({status:400});
+  });
   it('조회·임시 저장만으로 기존 산정 명단을 바꾸지 않는다',async()=>{
     const f=fake();await f.open();expect(f.state.review.status).toBe('DRAFT');expect(f.state.review.rows[0].reviewed).toBe(false);
     await f.save();expect(f.state.roster).toEqual([{name:'이전 자료',revenue:123}]);expect(f.deps.calculate).not.toHaveBeenCalled();

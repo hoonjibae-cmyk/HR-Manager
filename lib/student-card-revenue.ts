@@ -7,6 +7,7 @@ import { revenueReviewReady } from './student-card-revenue-state';
 import { studentWeight } from './incentive';
 import { runPayrollMonth } from './payroll-service';
 import { logActivity } from './activity';
+import { isRevenueRowReviewed,revenueRowNeedsNote,normalizeZeroSessionReviews } from './revenue-review-rows';
 
 const fail = (status: number, message: string) => Object.assign(new Error(message),{status});
 const employeeSelect = { id:true,name:true,hireDate:true,resignDate:true,contracts:{where:{status:{not:'DRAFT'}}} } as const;
@@ -20,10 +21,11 @@ export function validateRevenueRows(source: any, rows: RevenueRowEdit[], final: 
   if(rows.reduce((n,r)=>n+r.amount,0)>2147483647) throw fail(400,'산정 매출 합계가 저장 가능한 금액을 초과했습니다. 입력 금액을 확인해 주세요.');
   if (new Set(rows.map(r=>r.studentId)).size !== rows.length || rows.length !== source.rows.length
     || rows.some(r=>!source.rows.some((s: any)=>s.studentId===r.studentId))) throw fail(400,'확인 명단과 매출 입력 명단이 다릅니다.');
-  if (final && rows.some(r=>!r.reviewed)) throw fail(400,'모든 학생을 건별 확인한 뒤 최종확정해 주세요.');
+  if (final && rows.some(r=>!isRevenueRowReviewed(source.rows.find((s:any)=>s.studentId===r.studentId),r)))
+    throw fail(400,'확인 대상 학생을 검토한 뒤 최종확정해 주세요.');
   if (final && rows.some(r=>{
     const s=source.rows.find((s: any)=>s.studentId===r.studentId);
-    return (s.requiresManual || r.amount !== s.suggestedRevenue) && !r.note.trim();
+    return revenueRowNeedsNote(s,r) && !r.note.trim();
   })) throw fail(400,'수동 배분 또는 제안 금액을 수정한 학생의 비고를 입력해 주세요.');
 }
 
@@ -93,7 +95,7 @@ export async function openRevenueReview(employeeId: number,year: number,month: n
       if(latest.payroll?.status==='SENT') throw fail(409,'이미 명세서를 발송한 월입니다.');
       if((latest.review?.version || 0)!==(c.review?.version || 0)) throw fail(409,'다른 사용자가 검토 자료를 변경했습니다. 다시 열어 주세요.');
       const data={requestId:c.receipt.requestId,sourceHash:c.receipt.sourceHash,financeHash:source.financeHash,contractHash:c.contractHash,
-        sourceSnapshot:source,rows:source.rows.map((r: any)=>({studentId:r.studentId,amount:r.suggestedRevenue ?? 0,note:'',reviewed:false})),
+        sourceSnapshot:source,rows:normalizeZeroSessionReviews(source,source.rows.map((r: any)=>({studentId:r.studentId,amount:r.suggestedRevenue ?? 0,note:'',reviewed:false}))),
         status:'DRAFT',version:(latest.review?.version || 0)+1,finalizedBy:null,finalizedAt:null,calculatedAt:null,calculatingAt:null};
       return tx.studentCardRevenueReview.upsert({where:c.where,create:{...data,employeeId,year,month},update:data});
     });
@@ -102,7 +104,9 @@ export async function openRevenueReview(employeeId: number,year: number,month: n
   }
   const others=await db.studentCardRevenueReview.findMany({where:{year,month,status:'CONFIRMED',employeeId:{not:employeeId}},
     select:{employeeId:true,sourceSnapshot:true,rows:true}});
-  return {review,currentSource:source,needsRefresh:changed && !refresh,locked:c.payroll?.status==='SENT',
+  // 기존 임시 검토에도 표시 기준을 적용한다. 금액·비고·버전과 확정 자료는 변경하지 않는다.
+  const displayReview=review?.status==='DRAFT'?{...review,rows:normalizeZeroSessionReviews(review.sourceSnapshot,review.rows)}:review;
+  return {review:displayReview,currentSource:source,needsRefresh:changed && !refresh,locked:c.payroll?.status==='SENT',
     teacher:c.employee.name,percent:c.check.contract.templateKey==='RATIO'?c.check.contract.ratioPercent:c.check.contract.incRevenuePercent,
     otherAllocations:others.flatMap((r: any)=>(Array.isArray(r.rows)?r.rows:[]).map((row: any)=>({studentId:row.studentId,amount:row.amount,
       teacher:r.sourceSnapshot?.teacher || '다른 담임',employeeId:r.employeeId}))) };
@@ -110,7 +114,7 @@ export async function openRevenueReview(employeeId: number,year: number,month: n
 
 export async function saveRevenueReview(input:{employeeId:number;year:number;month:number;version:number;rows:RevenueRowEdit[];final:boolean;actor:string},
   {db=prisma as any,fetchSource=fetchStudentCardRevenue,calculate=runPayrollMonth,audit=logActivity}={}) {
-  const {employeeId,year,month,rows,version,final,actor}=input;
+  const {employeeId,year,month,rows:requestedRows,version,final,actor}=input;
   const c=await context(db,employeeId,year,month);
   if(!c.review) throw fail(409,'매출 검토 자료를 먼저 불러와 주세요.');
   const source=final ? await fetchSource(c.receipt) : c.review.sourceSnapshot;
@@ -118,7 +122,8 @@ export async function saveRevenueReview(input:{employeeId:number;year:number;mon
   if(c.review.requestId!==c.receipt.requestId || c.review.sourceHash!==c.receipt.sourceHash
     || c.review.financeHash!==source.financeHash || c.review.contractHash!==c.contractHash)
     throw fail(409,'명단·수납·수강료 기준 또는 계약이 변경되었습니다. 원본을 새로 불러와 다시 검토해 주세요.');
-  validateRevenueRows(source,rows,final);
+  validateRevenueRows(source,requestedRows,final);
+  const rows=normalizeZeroSessionReviews(source,requestedRows);
   const saved=await db.$transaction(async(tx: any)=>{
     await tx.$queryRaw`SELECT 1 AS ok FROM pg_advisory_xact_lock(71011::int, ${employeeId}::int)`;
     const latest=await context(tx,employeeId,year,month);
