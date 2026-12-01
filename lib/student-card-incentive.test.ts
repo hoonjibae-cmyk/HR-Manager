@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 vi.mock("./db", () => ({ prisma: {} }));
 vi.mock("./payroll-service", () => ({ runPayrollMonth: vi.fn() }));
 vi.mock("./activity", () => ({ logActivity: vi.fn() }));
-import { headcountEligibility, incentiveSourceHash, studentCardIncentivePayload, sourceSummary } from "./student-card-incentive";
+import { headcountEligibility, incentiveEligibility, incentiveSourceHash, studentCardIncentivePayload, sourceSummary } from "./student-card-incentive";
 import { importStudentCardIncentive, studentCardEligibility } from "./student-card-incentive-service";
 
 const day = (s: string) => new Date(`${s}T00:00:00Z`);
@@ -80,6 +80,14 @@ describe("학생카드 — 계약상 학생 수 인센티브만 허용", () => {
 });
 
 describe("학생카드 확인 자료 검증·반영", () => {
+  it.each([{templateKey:'RATIO',ratioPercent:0.45},{incRevenuePercent:0.1}])('매출 계약은 확인 명단만 수신하고 최종확정 전 명단·급여를 변경하지 않는다 %j',async extra=>{
+    const {db,state}=fakeDb(employee({contracts:[contract(extra)]})),calculate=vi.fn() as any;
+    state.roster=[{name:'기존 확정 매출',revenue:100000}];state.revenue=true;
+    expect(incentiveEligibility(state.employee,2026,11).kind).toBe('REVENUE');
+    const p=payload();const r=await importStudentCardIncentive(p,{db,calculate});
+    expect(r.kind).toBe('REVENUE');expect(state.receipt.kind).toBe('REVENUE');expect(state.roster).toEqual([{name:'기존 확정 매출',revenue:100000}]);
+    expect(calculate).not.toHaveBeenCalled();await importStudentCardIncentive(p,{db,calculate});expect(state.upserts).toBe(1);
+  });
   it("JSONB 키 순서와 무관한 해시를 쓰며 변조·중복 학생·회차 누락은 거절한다", () => {
     expect(incentiveSourceHash({ a: 1, b: { c: 2, d: 3 } })).toBe(incentiveSourceHash({ b: { d: 3, c: 2 }, a: 1 }));
     const p = payload();

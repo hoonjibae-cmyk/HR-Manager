@@ -4,6 +4,7 @@ import { genPayslip } from "./doc-service";
 import { recordSplit } from "./ratio-employee";
 import { ymd } from "./format";
 import { planPayslipSend, payslipEmailOf } from "./payslip-send";
+import { pendingStudentCardRevenue } from './student-card-revenue-state';
 
 let _transporter: Transporter | null = null;
 
@@ -66,6 +67,7 @@ export async function sendPayslipsForMonth(
     where: { year, month, ...(ids ? { id: { in: ids } } : {}) },
     include: { employee: true },
   });
+  const pendingRevenue=await pendingStudentCardRevenue(prisma,year,month,all.map(r=>r.employeeId));
 
   const plan = planPayslipSend(
     all.map((r) => ({ id: r.id, name: r.employee.name, email: payslipEmailOf(r.employee), status: r.status }))
@@ -80,6 +82,9 @@ export async function sendPayslipsForMonth(
   const results: { name: string; ok: boolean; error?: string }[] = [];
 
   for (const r of recs) {
+    if (pendingRevenue.has(r.employeeId)) {
+      failed++; results.push({name:r.employee.name,ok:false,error:'학생카드 매출 검토·최종확정이 필요합니다.'}); continue;
+    }
     // 발송용이 비어 있으면 업무용 구글메일로 — 판정은 payslipEmailOf 한곳
     const to = payslipEmailOf(r.employee);
     const log = await prisma.emailLog.create({

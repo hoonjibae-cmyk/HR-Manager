@@ -147,9 +147,13 @@ export async function POST(req: Request) {
     const warnings = base.warnings;
 
     // 명단 교체 (해당 강사·월)
-    await prisma.$transaction([
-      prisma.incentiveStudent.deleteMany({ where: { employeeId: emp.id, year, month } }),
-      prisma.incentiveStudent.createMany({
+    const replaced = await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT 1 AS ok FROM pg_advisory_xact_lock(71011::int, ${emp.id}::int)`;
+      const receipt=await tx.studentCardIncentiveReview.findUnique({where:{employeeId_year_month:{employeeId:emp.id,year,month}}});
+      const payroll=await tx.payrollRecord.findUnique({where:{employeeId_year_month:{employeeId:emp.id,year,month}},select:{status:true}});
+      if(payroll?.status==='SENT' || receipt && (emp.payScheme==='RATIO' || (emp.incRevenuePercent ?? 0)>0)) return false;
+      await tx.incentiveStudent.deleteMany({ where: { employeeId: emp.id, year, month } });
+      await tx.incentiveStudent.createMany({
         data: b.students.map((s) => ({
           employeeId: emp.id,
           year,
@@ -167,8 +171,14 @@ export async function POST(req: Request) {
           revenue: s.revenue ?? null,
           sharePercent: s.sharePercent ?? null,
         })),
-      }),
-    ]);
+      });
+      return true;
+    });
+    if(!replaced) {
+      results.push({...base,employeeId:emp.id,name:emp.name,payScheme:emp.payScheme,ok:false,amount:0,
+        error:'학생카드 확인 명단이 연결된 매출 계약은 ‘매출액 산정’에서 검토·확정해 주세요. 발송된 월은 정정 절차가 필요합니다.'});
+      continue;
+    }
     touched.push(emp.id);
 
     let amount = 0;

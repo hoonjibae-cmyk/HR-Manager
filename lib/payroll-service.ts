@@ -1,4 +1,5 @@
 import { prisma } from "./db";
+import { pendingStudentCardRevenue } from './student-card-revenue-state';
 import {
   computePayroll,
   blendWageTerms,
@@ -554,6 +555,7 @@ export async function runPayrollMonth(
   }
 
   const results = [];
+  const pendingRevenue = await pendingStudentCardRevenue(prisma,year,month,incEmpIds,true);
   for (const emp of emps) {
     const existing = await prisma.payrollRecord.findUnique({
       where: { employeeId_year_month: { employeeId: emp.id, year, month } },
@@ -561,6 +563,11 @@ export async function runPayrollMonth(
     // 발송(SENT)된 기록만 잠금 — 명세서 발송 전까지는 자유롭게 재계산 가능
     if (existing && existing.status === "SENT") {
       results.push(existing);
+      continue;
+    }
+    // 확인 명단은 받았어도 매출을 건별 최종확정하기 전에는 이전 급여를 덮어쓰지 않는다.
+    if (pendingRevenue.has(emp.id)) {
+      if (existing) results.push(existing);
       continue;
     }
 

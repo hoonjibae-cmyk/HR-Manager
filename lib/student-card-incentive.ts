@@ -59,6 +59,24 @@ export function sourceRoster(payload: StudentCardIncentivePayload): RosterStuden
   }));
 }
 
+export function incentiveEligibility(employee: any, year: number, month: number) {
+  const headcount = headcountEligibility(employee,year,month);
+  if (headcount.eligible) return { ...headcount, kind: 'HEADCOUNT' as const };
+  const no = (reason: string) => ({ eligible: false as const, reason, contract: null, kind: null });
+  if (!employee) return no(headcount.reason);
+  const start = new Date(Date.UTC(year,month-1,1)), end = new Date(Date.UTC(year,month,0));
+  if (employee.hireDate > end || employee.resignDate && employee.resignDate < start) return no(headcount.reason);
+  const at = monthTermsDate(employee,year,month);
+  const contract = governingContract<any>((employee.contracts || []).filter((c: any) => c.status !== 'DRAFT'),at);
+  if (!contract || contract.endDate && contract.endDate < at) return no(headcount.reason);
+  const percent = contract.templateKey === 'RATIO' ? contract.ratioPercent
+    : contract.templateKey === 'INCENTIVE' ? contract.incRevenuePercent : 0;
+  if (percent > 0 && percent <= 1) return { eligible: true as const, reason: '', contract, kind: 'REVENUE' as const };
+  return no(headcount.reason);
+}
+
+export const revenueContractHash = (contract: any) => incentiveSourceHash(JSON.parse(JSON.stringify(contract)));
+
 export function sourceSummary(payload: StudentCardIncentivePayload, contract: any) {
   return summarizeIncentive(sourceRoster(payload), { threshold: contract.incThreshold, perStudent: contract.incPerStudent });
 }

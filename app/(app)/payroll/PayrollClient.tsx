@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useEffect, useState, useCallback, useRef } from "react";
+import dynamic from 'next/dynamic';
+const RevenueReviewDialog=dynamic(()=>import('./RevenueReviewDialog'),{ssr:false});
 import { won } from "@/lib/format";
 import {
   PAY_SCHEME_LABEL,
@@ -228,6 +230,9 @@ export default function PayrollClient({ today }: { today: string }) {
   const setYear = (y: number) => setPeriod((p) => ({ ...p, year: y }));
   const setMonth = (m: number) => setPeriod((p) => ({ ...p, month: m }));
   const [recs, setRecs] = useState<Rec[]>([]);
+  const [revenueTeachers,setRevenueTeachers]=useState<{employeeId:number;name:string;hasReceipt:boolean;finalized:boolean;calculated:boolean;locked:boolean;reason:string}[]>([]);
+  const [revenueTarget,setRevenueTarget]=useState<{employeeId:number;year:number;month:number}|null>(null);
+  const [revenueError,setRevenueError]=useState('');
   const [inputs, setInputs] = useState<Record<number, any>>({});
   /** 서버에서 읽어 온 그대로의 변동입력 — 무엇을 '고쳤는지' 가려내는 기준(dirtyRowInput) */
   const baseInputs = useRef<Record<number, any>>({});
@@ -266,9 +271,12 @@ export default function PayrollClient({ today }: { today: string }) {
   const load = useCallback(async () => {
     const seq = ++loadSeq.current;
     setLoading(true);
-    const res = await fetch(`/api/payroll?year=${year}&month=${month}`);
+    const [res,revenueRes] = await Promise.all([fetch(`/api/payroll?year=${year}&month=${month}`),fetch(`/api/payroll/revenue-review?year=${year}&month=${month}`).catch(()=>null)]);
     const data = res.ok ? await res.json() : [];
+    const revenueData=revenueRes?.ok?await revenueRes.json().catch(()=>null):null;
     if (seq !== loadSeq.current) return;
+    setRevenueTeachers(revenueData?.teachers || []);
+    setRevenueError(revenueData?'':'매출 검토 상태를 불러오지 못했습니다. 새로고침해 주세요.');
     setRecs(data);
     // 목록을 다시 읽으면 선택을 비운다 — 발송 뒤에도 여기를 지나므로, 방금 보낸 사람이
     // 체크된 채 남아 다시 누르는 일이 없다.
@@ -290,6 +298,13 @@ export default function PayrollClient({ today }: { today: string }) {
         if (seq === loadSeq.current) setPayout([]);
       });
   }, [year, month]);
+
+  const openRevenue=(employeeId:number)=>{
+    if(Object.entries(inputs).some(([id,value])=>Object.keys(dirtyRowInput(value,baseInputs.current[Number(id)])).length)) {
+      window.alert('급여표의 변경 입력을 먼저 저장한 뒤 매출 검토를 열어 주세요.');return;
+    }
+    setRevenueTarget({employeeId,year,month});
+  };
 
   useEffect(() => {
     load();
@@ -718,7 +733,10 @@ export default function PayrollClient({ today }: { today: string }) {
        47명을 넘어가면 아래로 내려갈수록 어느 입력칸인지 분간이 안 돼 잘못 적기 쉬웠다.
        창이 짧으면 min-h 가 걸려 예전처럼 페이지째 스크롤된다. */
     <div className="flex flex-col lg:h-[calc(100dvh-9rem)] lg:min-h-[28rem]">
+      {revenueTarget && <RevenueReviewDialog key={`${revenueTarget.employeeId}-${revenueTarget.year}-${revenueTarget.month}`} {...revenueTarget} onClose={()=>setRevenueTarget(null)} onSaved={()=>{load();}}/>}
       <div className="shrink-0">
+      {revenueError && <p role="alert" className="text-amber-700 text-xs mb-2">{revenueError}</p>}
+      {revenueTeachers.some(t=>!recs.some(r=>r.employeeId===t.employeeId)) && <div className="card p-3 mb-3 text-sm"><strong>매출액 산정 대상 · 급여표 생성 전</strong><div className="flex gap-3 flex-wrap mt-2">{revenueTeachers.filter(t=>!recs.some(r=>r.employeeId===t.employeeId)).map(t=><div key={t.employeeId} className="flex gap-2 items-center"><span>{t.name}</span><button className="btn text-xs" disabled={!t.hasReceipt || t.locked || !!busy} title={t.reason} onClick={()=>openRevenue(t.employeeId)}>매출액 산정</button><span className="text-xs text-slate-500">{t.reason}</span></div>)}</div></div>}
       <div className="card p-4 mb-5 flex flex-wrap items-center gap-3">
         <select className="input w-28" value={year} onChange={(e) => setYear(Number(e.target.value))}>
           {[year - 1, year, year + 1].map((y) => <option key={y} value={y}>{y}년</option>)}
@@ -1238,6 +1256,7 @@ export default function PayrollClient({ today }: { today: string }) {
                         학생카드 확인 자료 수신 · {r.studentCardReview.calculatedAt ? "산정 반영" : "산정 대기"}
                       </div>
                     )}
+                    {revenueTeachers.filter(t=>t.employeeId===r.employeeId).map(t=><div key={t.employeeId} className="mt-2"><button className="btn text-xs" disabled={!t.hasReceipt || t.locked || !!busy} title={t.reason} onClick={()=>openRevenue(t.employeeId)}>매출액 산정</button><div className={`text-[10px] mt-1 ${t.finalized?'text-emerald-700':'text-amber-700'}`}>{t.reason}{t.finalized && !t.calculated?' · 급여 반영 대기':''}</div></div>)}
                     {r.prorationRatio < 1 && (r.payScheme === "MONTHLY" || r.payScheme === "INCENTIVE") && (
                       <div className="text-[10px] text-amber-600 mt-0.5">일할 {(r.prorationRatio * 100).toFixed(0)}%</div>
                     )}

@@ -49,7 +49,7 @@ describe("HR API authentication coverage", () => {
     const missing = routeFiles(join(root, "app", "api"))
       .map((file) => relative(root, file).replaceAll("\\", "/"))
       .filter((file) => !dedicatedAuth.has(file))
-      .filter((file) => !readFileSync(join(root, file), "utf8").includes("isAuthed("));
+      .filter((file) => !/\b(?:isAuthed|currentHrUser)\(/.test(readFileSync(join(root, file), "utf8")));
     expect(missing).toEqual([]);
   });
 });
