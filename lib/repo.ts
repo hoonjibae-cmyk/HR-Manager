@@ -25,6 +25,8 @@ export async function getCompany(): Promise<
     bizPayer: BizPayer | null;
     /** 별도 사업장 정보 중 비어 있는 필수 항목(라벨) */
     bizPayerMissing: string[];
+    /** 경업금지 보상금을 비과세로 처리하는가(설정 → 회사 정보) — 내려받기 경고가 '지금 설정' 을 알려 줄 때 쓴다 */
+    nonCompeteNonTax: boolean;
   }
 > {
   const c = await prisma.company.findFirst({ where: { id: 1 } });
@@ -44,6 +46,7 @@ export async function getCompany(): Promise<
       bizPayer: null,
       bizPayerName: null,
       bizPayerMissing: bizPayerMissing(null),
+      nonCompeteNonTax: false,
     };
   }
   return {
@@ -65,6 +68,7 @@ export async function getCompany(): Promise<
     bizPayer: bizPayerOf(c as any),
     bizPayerName: String((c as any).bizPayerName ?? "").trim() || null,
     bizPayerMissing: bizPayerMissing(c as any),
+    nonCompeteNonTax: (c as any).nonCompeteNonTax === true,
   };
 }
 

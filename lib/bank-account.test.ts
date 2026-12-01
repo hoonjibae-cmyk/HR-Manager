@@ -1,5 +1,10 @@
 import { describe, it, expect } from "vitest";
-import { bizIncomeAccountError, bizIncomeDestination } from "./bank-account";
+import {
+  bizIncomeAccountError,
+  bizIncomeDestination,
+  nonCompeteDepositMemo,
+  nonCompeteWithdrawMemo,
+} from "./bank-account";
 import { ENCRYPTED_EMPLOYEE_FIELDS } from "./crypto";
 import { hasSplitIncome } from "./ratio-employee";
 
@@ -7,6 +12,28 @@ import { hasSplitIncome } from "./ratio-employee";
 // 가상 직원만 쓴다.
 
 const base = { name: "가상강사", bankName: "신한", bankAccount: "110-503-740850" };
+
+describe("경업금지 보상금 줄의 통장 표시 (v1.69)", () => {
+  // EUC-KR 기준 바이트 수(한글 2 · 그 밖 1) — 은행 적요 자리는 바이트로 잰다
+  const bytes = (t: string) => Array.from(t).reduce((n, ch) => n + (ch.charCodeAt(0) > 0x7f ? 2 : 1), 0);
+
+  it("받는 사람 통장에는 「약칭_보상금」 — 요청한 글자 그대로이고 월을 넣지 않는다", () => {
+    expect(nonCompeteDepositMemo("유쌤")).toBe("유쌤_보상금");
+    expect(nonCompeteDepositMemo("가상학원")).toBe("가상학원_보상금");
+  });
+
+  it("학원 통장에는 「이름_N월보상」 — 누구의 어느 달 보상금인지 남는다", () => {
+    expect(nonCompeteWithdrawMemo("가상강사", 7)).toBe("가상강사_7월보상");
+    expect(nonCompeteWithdrawMemo("가상강사", 11)).toBe("가상강사_11월보상");
+  });
+
+  it("이미 쓰고 있는 문구보다 길지 않다 — 적요 자리를 새로 넘기지 않는다", () => {
+    // 받는 쪽: 지금 가장 긴 것은 「유쌤_11월사업소득」
+    expect(bytes(nonCompeteDepositMemo("유쌤"))).toBeLessThanOrEqual(bytes("유쌤_11월사업소득"));
+    // 학원 쪽: 유보금 줄 「이름_11월유보」 와 같은 길이
+    expect(bytes(nonCompeteWithdrawMemo("가상강사", 11))).toBe(bytes("가상강사_11월유보"));
+  });
+});
 
 describe("bizIncomeDestination — 별도 사업장 지급분이 가는 통장", () => {
   it("사업소득용 계좌가 있으면 그 계좌 (은행명·계좌번호는 이체 파일 표기로 다듬는다)", () => {

@@ -33,7 +33,7 @@ export async function GET(req: Request) {
     );
 
   const company = await getCompany();
-  const { buffer, rows, bizRows, mismatches, missingId } = buildPayrollExportWorkbook({
+  const { buffer, rows, bizRows, mismatches, missingId, welfareNonTax, nonCompeteTaxed } = buildPayrollExportWorkbook({
     year,
     month,
     payday: company.payday ?? 7,
@@ -52,8 +52,14 @@ export async function GET(req: Request) {
     action: "PAYROLL_EXPORT",
     summary:
       `${year}.${month} 세무사무소 제출자료 내려받기 — ${rows.length}명` +
-      (bizRows.length ? ` (별도 사업장 사업소득 ${bizRows.length}명 별도 시트)` : ""),
-    meta: mismatches.length ? { mismatches } : undefined,
+      (bizRows.length ? ` (별도 사업장 사업소득 ${bizRows.length}명 별도 시트)` : "") +
+      // 경업금지 보상금을 급여 열에서 빼 따로 적은 달 — 세무사무소에 어떤 모양으로 넘겼는지 남긴다
+      (welfareNonTax.length ? ` (경업금지 보상금 ${welfareNonTax.length}명 「복리후생비_비과세」 열)` : "") +
+      (nonCompeteTaxed.length ? ` (보상금 과세 산정 ${nonCompeteTaxed.length}명은 가르지 않음)` : ""),
+    meta:
+      mismatches.length || nonCompeteTaxed.length
+        ? { ...(mismatches.length ? { mismatches } : {}), ...(nonCompeteTaxed.length ? { nonCompeteTaxed } : {}) }
+        : undefined,
   }).catch(() => {});
 
   const filename = `급여자료_${company.name}_${year}-${String(month).padStart(2, "0")}.xlsx`;
@@ -64,7 +70,16 @@ export async function GET(req: Request) {
       "Cache-Control": "no-store",
       // 화면이 경고를 띄울 수 있게 (헤더는 ASCII 만 가능해 base64 로 싣는다)
       "X-Export-Warnings": Buffer.from(
-        JSON.stringify({ mismatches, missingId, bizPayerMissing, unpaidStale }),
+        JSON.stringify({
+          mismatches,
+          missingId,
+          bizPayerMissing,
+          unpaidStale,
+          // 4대보험 근로계약인데 보상금을 과세로 산정해 「복리후생비_비과세」 열로 가르지 못한 사람.
+          // 지금 설정(켜짐/꺼짐)을 함께 보내 화면이 할 일을 갈라 적는다(켜고 다시 산정 / 다시 산정만)
+          nonCompeteTaxed,
+          nonCompeteNonTaxOn: company.nonCompeteNonTax,
+        }),
         "utf8"
       ).toString("base64"),
     },

@@ -65,6 +65,27 @@ export function maskAccount(v: string): string {
   return v.length > 4 ? `${"•".repeat(v.length - 4)}${v.slice(-4)}` : v;
 }
 
+/* ============================ 경업금지 보상금 줄의 통장 표시 ============================ */
+//
+// 경업금지 보상금은 이체 파일에서 **급여와 다른 줄**로 나간다(v1.69 — lib/bank-transfer.ts). 통장은 급여 계좌
+// 그대로이고 통장에 찍히는 문구만 다르다. 이체 파일·세무 시트의 풀이 줄·설정 화면이 같은 문구를 쓰게 여기 둔다.
+
+/**
+ * 입금통장표시 — **받는 사람 통장**에 찍힌다(「유쌤_보상금」). 급여 줄(「유쌤_7월급여」)과 달리 **월을 넣지
+ * 않는다** — 요청한 글자 그대로다(2026-12).
+ */
+export function nonCompeteDepositMemo(alias: string): string {
+  return `${alias}_보상금`;
+}
+
+/**
+ * 출금통장표시 — **학원 통장**에 찍힌다(「홍길동_7월보상」). 누구의 어느 달 보상금인지 남긴다.
+ * 유보금 줄(「홍길동_7월유보」)과 같은 길이라 적요 자리를 넘지 않는다.
+ */
+export function nonCompeteWithdrawMemo(name: string, month: number): string {
+  return `${name}_${month}월보상`;
+}
+
 /* ============================ 사업소득용 계좌 ============================ */
 
 /**

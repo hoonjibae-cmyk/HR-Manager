@@ -41,7 +41,17 @@ export async function GET(req: Request) {
   const biz = searchParams.get("payer") === "biz";
   if (biz && !company.bizPayer)
     return NextResponse.json({ error: bizPayerMissingMessage(company.bizPayerMissing) }, { status: 400 });
-  const { buffer, rows, missingAccount, zeroAmount, bizExcluded, bizToSalaryAccount, total } = buildBankTransferWorkbook({
+  const {
+    buffer,
+    rows,
+    missingAccount,
+    zeroAmount,
+    bizExcluded,
+    bizToSalaryAccount,
+    nonCompeteSplit,
+    nonCompeteShort,
+    total,
+  } = buildBankTransferWorkbook({
     year,
     month,
     alias: biz ? company.bizPayer!.alias : company.transferAlias,
@@ -70,13 +80,17 @@ export async function GET(req: Request) {
     summary:
       `${year}.${month} ${biz ? `별도 사업장(${company.bizPayer!.name}) ` : ""}은행 이체 파일 내려받기 — ${rows.length}건 / ${total.toLocaleString()}원` +
       (missingAccount.length ? ` (계좌 없음 ${missingAccount.length}명 제외)` : "") +
-      (bizToSalaryAccount.length ? ` (사업소득용 계좌가 없어 급여 계좌로 ${bizToSalaryAccount.length}명)` : ""),
+      (bizToSalaryAccount.length ? ` (사업소득용 계좌가 없어 급여 계좌로 ${bizToSalaryAccount.length}명)` : "") +
+      // 경업금지 보상금을 급여와 다른 줄(「약칭_보상금」)로 낸 달 — 건수에 그 줄이 들어 있다
+      (nonCompeteSplit.length ? ` (경업금지 보상금 ${nonCompeteSplit.length}명 별도 줄)` : ""),
     meta:
-      missingAccount.length || bizToSalaryAccount.length
+      missingAccount.length || bizToSalaryAccount.length || nonCompeteShort.length
         ? {
             ...(missingAccount.length ? { missingAccount } : {}),
             // 근로소득과 사업소득을 다른 통장으로 가르려던 달에 어느 계좌로 나갔는지 되짚을 수 있게 남긴다
             ...(bizToSalaryAccount.length ? { bizToSalaryAccount } : {}),
+            // 실지급액이 보상금보다 적어 보상금 줄이 줄어든 사람 — 통장에 찍힌 보상금이 명세서와 다른 까닭
+            ...(nonCompeteShort.length ? { nonCompeteShort } : {}),
           }
         : undefined,
   }).catch(() => {});
@@ -96,6 +110,8 @@ export async function GET(req: Request) {
           bizExcluded,
           // 별도 사업장 파일에서 사업소득용 계좌가 없어 급여 계좌로 보내는 사람 — 통장을 가르려면 직원 정보에 넣어야 한다
           bizToSalaryAccount,
+          // 실지급액이 경업금지 보상금보다 적어 보상금 줄이 그 금액에 못 미친 사람(「이름(보상금 X원 중 Y원)」)
+          nonCompeteShort,
           // 무급휴직 등록이 급여에 반영되지 않은 사람 — 다시 산정하지 않으면 쉰 날의 급여까지 이체된다
           unpaidStale,
           count: rows.length,

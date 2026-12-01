@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { DEFAULT_BIZ_PAYER_SERVICE } from "@/lib/ratio-employee";
 import { NON_COMPETE_NONTAX_RISK_NOTE } from "@/lib/non-compete";
+import { nonCompeteDepositMemo } from "@/lib/bank-account";
 
 export default function SettingsClient() {
   const [data, setData] = useState<any>(null);
@@ -165,7 +166,8 @@ function CompanyCard({ company, onSave }: any) {
         <F l="이체 통장표시 약칭">
           <input className="input" placeholder="유쌤" value={f.transferAlias} onChange={(e) => set("transferAlias", e.target.value)} />
           <p className="text-[11px] text-slate-400 mt-1">
-            은행 이체 파일에서 직원 통장에 <b>{(f.transferAlias || "유쌤")}_7월급여</b> 로 찍힙니다.
+            은행 이체 파일에서 직원 통장에 <b>{(f.transferAlias || "유쌤")}_7월급여</b> 로 찍힙니다. 경업금지
+            보상금은 급여와 다른 줄로 나가 <b>{nonCompeteDepositMemo(f.transferAlias || "유쌤")}</b> 으로 찍힙니다.
           </p>
         </F>
         <F l="회사주소" full><input className="input" value={f.address} onChange={(e) => set("address", e.target.value)} /></F>
@@ -224,8 +226,9 @@ function CompanyCard({ company, onSave }: any) {
             <b>경업금지 보상금을 비과세로 처리</b>
             <span className="block text-xs text-slate-500 mt-0.5 leading-relaxed">
               켜면 근로계약(월급제·월급+인센티브·비율제 근로계약)의 경업금지 보상금을 식대처럼 비과세로 보고,
-              공제 <b>자동 계산</b>이 4대보험·근로소득세 기준에서 뺍니다. 명세서에는 「경업금지 보상금(비과세)」로,
-              세무사무소 제출자료 비고에는 「비과세 처리」로 적힙니다. 위탁계약(3.3%)에는 적용되지 않습니다.
+              공제 <b>자동 계산</b>이 4대보험·근로소득세 기준에서 뺍니다. 명세서에는 「경업금지 보상금(비과세)」로
+              적히고, 세무사무소 제출자료에서는 급여 열(세전급여·세전총계·입금액)에서 빠져{" "}
+              <b>「복리후생비_비과세」 열</b>에 따로 적힙니다. 위탁계약(3.3%)에는 적용되지 않습니다.
             </span>
           </span>
         </label>

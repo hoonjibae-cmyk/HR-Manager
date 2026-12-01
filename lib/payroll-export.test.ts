@@ -268,7 +268,7 @@ describe("비고 — 경업금지 보상금 금액(v1.58.2)", () => {
     expect(r.grossTotal).toBe(3_500_000);
     expect(reconcileRow(r)).toBe(0);
   });
-  it("비과세로 처리해 산정한 달은 그 사실을 함께 적는다 — 세무대리인이 이 금액을 빼고 계산해야 한다(v1.59)", () => {
+  it("비과세로 처리해 산정한 달은 급여 열에서 빼 「복리후생비_비과세」 열로 가른다 — 비고가 그 열이 무엇인지 밝힌다(v1.69)", () => {
     const r = buildExportRow(
       rec({
         name: "가상강사",
@@ -280,15 +280,18 @@ describe("비고 — 경업금지 보상금 금액(v1.58.2)", () => {
       }),
       "-"
     );
-    expect(r.note).toBe("4대보험(근로소득) · 경업금지 보상금 300,000원 포함(비과세 처리)");
-    // 표시가 없거나 깨진 근거면 금액만 적는다(과세로 산정한 달)
-    for (const breakdown of ["{}", null, "깨진 값", undefined])
-      expect(
-        buildExportRow(
-          rec({ name: "가상강사", incomeType: "EMPLOYEE", nonCompeteP: 300_000, gross: 1, net: 1, breakdown }),
-          "-"
-        ).note
-      ).toBe("4대보험(근로소득) · 경업금지 보상금 300,000원 포함");
+    // '포함' 이 아니라 '별도' — 세전급여·세전총계·입금액에 들어 있지 않다
+    expect(r.note).toBe("4대보험(근로소득) · 경업금지 보상금 300,000원 별도(복리후생비_비과세)");
+    expect(r.welfareNonTax).toBe(300_000);
+    // 표시가 없거나 깨진 근거면 금액만 적는다(과세로 산정한 달) — 가르지 않고 세전급여에 그대로 둔다
+    for (const breakdown of ["{}", null, "깨진 값", undefined]) {
+      const taxed = buildExportRow(
+        rec({ name: "가상강사", incomeType: "EMPLOYEE", nonCompeteP: 300_000, gross: 1, net: 1, breakdown }),
+        "-"
+      );
+      expect(taxed.note).toBe("4대보험(근로소득) · 경업금지 보상금 300,000원 포함");
+      expect(taxed.welfareNonTax).toBe(0);
+    }
   });
 
   it("위탁(3.3%)도 같은 자리에 적는다", () => {
@@ -300,6 +303,249 @@ describe("비고 — 경업금지 보상금 금액(v1.58.2)", () => {
     expect(buildExportRow(rec({ name: "나", gross: 1, net: 1 }), "-").note).toBe("3.3% 적용");
     expect(buildExportRow(rec({ name: "다", nonCompeteP: 0, gross: 1, net: 1 }), "-").note).toBe("3.3% 적용");
     expect(buildExportRow(rec({ name: "라", nonCompeteP: null, gross: 1, net: 1 }), "-").note).toBe("3.3% 적용");
+  });
+});
+
+/* ───────────── 복리후생비_비과세 — 경업금지 보상금을 급여와 갈라 적는다 (v1.69) ───────────── */
+//
+// 보상금을 비과세(복리후생비)로 처리해 산정한 달은 그 금액을 **급여 열(세전급여·세전총계·입금액)에서 빼**
+// 「복리후생비_비과세」 열에 따로 적는다. 은행 이체 파일도 같은 금액을 급여와 다른 줄(「…_보상금」)로 낸다 —
+// 시트의 입금액 = 급여 줄, 복리후생비_비과세 = 보상금 줄로 한 줄씩 맞는다.
+describe("복리후생비_비과세 열 — 비과세로 산정한 달의 경업금지 보상금", () => {
+  const nonTax = JSON.stringify({ nonCompeteNonTax: true });
+  // 가상 강사: 월 지급 총액 350만(보상금 30만 포함) · 4대보험 MANUAL 공제 31만 · 주차비 3만
+  const worker = (o: Partial<ExportPayrollRecord> = {}) =>
+    rec({
+      name: "가상강사",
+      incomeType: "EMPLOYEE",
+      payScheme: "MONTHLY",
+      baseP: 3_000_000,
+      mealP: 200_000,
+      nonCompeteP: 300_000,
+      gross: 3_500_000,
+      pensionD: 140_000,
+      healthD: 110_000,
+      longTermD: 14_000,
+      employmentD: 28_000,
+      incomeTaxD: 16_360,
+      localTaxD: 1_640,
+      parkingD: 30_000,
+      net: 3_160_000,
+      breakdown: nonTax,
+      ...o,
+    });
+
+  it("보상금은 세전급여·세전총계·입금액 어디에도 들지 않는다 — 급여 열의 관계는 예전 그대로다", () => {
+    const r = buildExportRow(worker(), "12월 07일");
+    expect(r.welfareNonTax).toBe(300_000);
+    expect(r.basePay).toBe(3_200_000); // 계약 임금 = 총액 350만 − 보상금 30만
+    expect(r.grossTotal).toBe(3_200_000);
+    expect(r.netPay).toBe(2_860_000); // 실수령 316만 − 보상금 30만 = 급여로 들어가는 돈
+    // 세전총계 = 세전급여 + 인센티브 + 오버타임 + 미사용연차 + 상여 — 보상금은 이 식에 없다
+    expect(r.basePay + r.incentive + r.overtimePay + r.unusedLeavePay + r.bonus).toBe(r.grossTotal);
+    // 입금액 = 세전총계 − 공제 − 유보 − 주차 − 실비 − 기타공제
+    expect(reconcileRow(r)).toBe(0);
+    expect(r.deduction).toBe(310_000);
+  });
+
+  it("세전급여 + 복리후생비_비과세 = 계약 월 급여총액, 입금액 + 복리후생비_비과세 = 실수령액", () => {
+    const src = worker();
+    const r = buildExportRow(src, "-");
+    expect(r.basePay + r.welfareNonTax).toBe(3_500_000);
+    expect(r.netPay + r.welfareNonTax).toBe(src.net);
+  });
+
+  it("인센티브·오버타임·상여가 함께 있어도 보상금만 빠진다", () => {
+    const r = buildExportRow(
+      worker({
+        payScheme: "INCENTIVE",
+        incentiveP: 600_000,
+        bonusP: 100_000,
+        extraHours: 2,
+        hourlyWage: 15_311, // (350만 − 30만) ÷ 209시간 — 보상금을 뺀 통상시급
+        extraP: 30_622,
+        retentionD: 50_000,
+        gross: 3_500_000 + 600_000 + 100_000 + 30_622,
+        net: 3_160_000 + 600_000 + 100_000 + 30_622 - 50_000,
+      }),
+      "-"
+    );
+    expect(r.welfareNonTax).toBe(300_000);
+    expect(r.basePay).toBe(3_200_000);
+    expect(r.incentive).toBe(600_000);
+    expect(r.overtimePay).toBe(30_622);
+    expect(r.bonus).toBe(100_000);
+    expect(r.grossTotal).toBe(3_930_622);
+    expect(reconcileRow(r)).toBe(0);
+  });
+
+  it("과세로 산정한 4대보험 직원은 가르지 않는다 — 세전급여에 그대로 두고, 누구인지 알린다", () => {
+    const src = worker({ breakdown: "{}" });
+    const r = buildExportRow(src, "-");
+    expect(r.welfareNonTax).toBe(0);
+    expect(r.basePay).toBe(3_500_000);
+    expect(r.grossTotal).toBe(3_500_000);
+    expect(r.netPay).toBe(src.net);
+    expect(r.nonCompeteTaxed).toBe(true);
+    expect(reconcileRow(r)).toBe(0);
+    // 비과세로 산정한 달은 알릴 것이 없다
+    expect(buildExportRow(worker(), "-").nonCompeteTaxed).toBe(false);
+  });
+
+  it("위탁·3.3%의 보상금은 가르지 않는다 — 사업소득세가 함께 걸린 돈이라 비과세라고 적을 수 없다. 알릴 것도 없다", () => {
+    // 완전비율제 위탁: 수수료 555만 + 보상금 45만, 3.3% 가 합계에 걸린다
+    const contractor = rec({
+      name: "가상위탁",
+      incomeType: "FREELANCE",
+      payScheme: "RATIO",
+      baseP: 5_550_000,
+      nonCompeteP: 450_000,
+      gross: 6_000_000,
+      incomeTaxD: 180_000,
+      localTaxD: 18_000,
+      net: 5_802_000,
+    });
+    const r = buildExportRow(contractor, "-");
+    expect(r.welfareNonTax).toBe(0);
+    expect(r.nonCompeteTaxed).toBe(false);
+    expect(r.basePay).toBe(6_000_000);
+    expect(r.note).toBe("3.3% 적용 · 경업금지 보상금 450,000원 포함");
+    // 세무구분이 근로소득으로 남은 위탁계약자(엔진이 3.3% 로 처리한다)와 3.3% 근로계약자도 같다
+    for (const o of [
+      { incomeType: "EMPLOYEE", payScheme: "RATIO" }, // 완전비율제는 기본이 위탁
+      { incomeType: "EMPLOYEE", payScheme: "HOURLY", employee: { name: "가상위탁", empNo: "1", rrn: "1", isContractor: true } },
+      { incomeType: "FREELANCE", payScheme: "MONTHLY" },
+    ] as Partial<ExportPayrollRecord>[]) {
+      const row = buildExportRow({ ...contractor, ...o }, "-");
+      expect(row.welfareNonTax).toBe(0);
+      expect(row.nonCompeteTaxed).toBe(false);
+    }
+  });
+
+  it("비율제 근로계약(상한) — 이 회사 몫에서 보상금을 가른다. 별도 사업장 몫은 그대로 별도 시트", () => {
+    // 가상 강사: 비율급 600만 + 보상금 45만, 상한 500만 → 이 회사 = 비율급 455만 + 보상금 45만, 별도 사업장 145만
+    const src = rec({
+      name: "가상강사",
+      incomeType: "EMPLOYEE",
+      payScheme: "RATIO",
+      ratioEmployee: true,
+      baseP: 5_800_000,
+      mealP: 200_000,
+      nonCompeteP: 450_000,
+      gross: 6_450_000,
+      bizIncomeP: 1_450_000,
+      bizTaxD: 43_500,
+      bizLocalTaxD: 4_350,
+      pensionD: 200_000,
+      totalDeduct: 247_850,
+      net: 6_202_150,
+      breakdown: nonTax,
+    });
+    const r = buildExportRow(src, "-");
+    expect(r.welfareNonTax).toBe(450_000);
+    expect(r.grossTotal).toBe(4_550_000); // 이 회사 몫 500만 − 보상금 45만
+    expect(r.basePay).toBe(4_550_000);
+    expect(r.netPay).toBe(4_550_000 - 200_000);
+    expect(reconcileRow(r)).toBe(0);
+    expect(r.note).toBe(
+      "4대보험(근로소득) · 상한 초과분 별도 시트 · 경업금지 보상금 450,000원 별도(복리후생비_비과세)"
+    );
+  });
+
+  it("표시는 있는데 보상금이 0원이면(옛 기록·일할 0원) 아무것도 가르지 않는다", () => {
+    const r = buildExportRow(worker({ nonCompeteP: 0, gross: 3_200_000, net: 2_860_000 }), "-");
+    expect(r.welfareNonTax).toBe(0);
+    expect(r.note).toBe("4대보험(근로소득)");
+  });
+
+  const sheet = (records: ExportPayrollRecord[]) => {
+    const out = buildPayrollExportWorkbook({ year: 2026, month: 11, payday: 7, companyName: "가상학원", records });
+    const wb = XLSX.read(out.buffer, { type: "buffer" });
+    const aoa = XLSX.utils.sheet_to_json<any[]>(wb.Sheets[wb.SheetNames[0]], { header: 1, blankrows: false });
+    return { out, aoa, header: aoa[1] as any[] };
+  };
+
+  it("열은 숫자 열의 맨 끝(기타 앞)에 붙는다 — 앞쪽 열의 자리는 예전 시트 그대로다", () => {
+    const { header, aoa, out } = sheet([worker(), rec({ name: "가상직원", incomeType: "EMPLOYEE", gross: 2_000_000, net: 2_000_000 })]);
+    expect(header).toEqual([
+      "",
+      "지급일",
+      "세전급여",
+      "인센티브",
+      "오버타임수당",
+      "미사용연차수당",
+      "상여금",
+      "세전총계",
+      "공제",
+      "입금액(공제후)",
+      "인센티브유보액",
+      "월정기주차비(50%)차감",
+      "복리후생비_비과세",
+      "기타",
+      "ID",
+      "재직 상태",
+    ]);
+    const col = header.indexOf("복리후생비_비과세");
+    expect(aoa[2][col]).toBe(300_000);
+    expect(aoa[3][col] ?? "").toBe(""); // 보상금이 없는 직원은 빈칸
+    // 합계 행 — 급여 열의 합에는 보상금이 없고, 이 열에 따로 잡힌다
+    const total = aoa[4];
+    expect(String(total[0])).toBe("합계 (2명)");
+    expect(total[col]).toBe(300_000);
+    expect(total[header.indexOf("세전총계")]).toBe(3_200_000 + 2_000_000);
+    expect(total[header.indexOf("입금액(공제후)")]).toBe(2_860_000 + 2_000_000);
+    expect(out.mismatches).toEqual([]);
+    expect(out.welfareNonTax).toEqual(["가상강사선생님"]);
+    expect(out.nonCompeteTaxed).toEqual([]);
+  });
+
+  it("실비·기타공제 열이 함께 붙는 달에도 맨 끝이다", () => {
+    const { header } = sheet([worker({ expenseD: -20_000, otherD: 10_000, net: 3_160_000 + 20_000 - 10_000 })]);
+    expect(header.slice(10, 15)).toEqual([
+      "인센티브유보액",
+      "월정기주차비(50%)차감",
+      "실비 정산(±)",
+      "기타공제",
+      "복리후생비_비과세",
+    ]);
+  });
+
+  it("표 아래에 이 열이 무엇이고 어느 열에 들지 않는지 한 줄로 밝힌다", () => {
+    const { aoa } = sheet([worker()]);
+    const lines = aoa.slice(4).map((r) => String(r[0] ?? ""));
+    const note = lines.find((l) => l.includes("복리후생비_비과세"));
+    expect(note).toBeDefined();
+    expect(note).toContain("경업금지 보상금");
+    expect(note).toContain("세전급여·세전총계·입금액(공제후)에 넣지 않았습니다");
+    // 통장 내역과 맞춰 볼 수 있게 학원 통장에 찍히는 문구를 적는다 — 이체 파일과 같은 글자(11월 시트)
+    expect(note).toContain("출금통장표시 「이름_11월보상」");
+    // 경고가 아니다 — 정상인 달에 붉은 경고처럼 보이면 안 된다
+    expect(note).not.toContain("⚠");
+  });
+
+  it("가를 보상금이 없는 달은 시트가 예전과 한 글자도 다르지 않다 — 열도 주석도 없다", () => {
+    const taxed = sheet([worker({ breakdown: "{}" })]);
+    expect(taxed.header).not.toContain("복리후생비_비과세");
+    expect(taxed.aoa.flat().some((c) => String(c ?? "").includes("복리후생비"))).toBe(false);
+    expect(taxed.out.welfareNonTax).toEqual([]);
+    // 과세로 산정한 4대보험 직원은 화면이 알릴 수 있게 돌려준다
+    expect(taxed.out.nonCompeteTaxed).toEqual(["가상강사선생님"]);
+    const none = sheet([rec({ name: "가상직원", incomeType: "EMPLOYEE", gross: 2_000_000, net: 2_000_000 })]);
+    expect(none.header).toHaveLength(15);
+    expect(none.out.nonCompeteTaxed).toEqual([]);
+  });
+
+  it("한 달에 가른 사람과 못 가른 사람이 섞이면 각각 돌려준다", () => {
+    const { out, aoa, header } = sheet([
+      worker(),
+      { ...worker({ breakdown: "{}" }), employee: { name: "가상과세", empNo: "2", rrn: "1" } },
+    ]);
+    expect(out.welfareNonTax).toEqual(["가상강사선생님"]);
+    expect(out.nonCompeteTaxed).toEqual(["가상과세선생님"]);
+    const col = header.indexOf("복리후생비_비과세");
+    expect(aoa[2][col]).toBe(300_000);
+    expect(aoa[3][col] ?? "").toBe("");
+    expect(aoa[3][header.indexOf("세전급여")]).toBe(3_500_000);
   });
 });
 

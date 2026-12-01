@@ -400,6 +400,14 @@ export default function PayrollClient({ today }: { today: string }) {
             w.unpaidStale?.length
               ? `휴직·휴업이 급여에 반영되지 않은 ${w.unpaidStale.length}명: ${w.unpaidStale.join(", ")}\n→ 「급여 일괄 산정」을 다시 누른 뒤 받으세요(발송 완료된 행은 잠금 해제 먼저).`
               : "",
+            // 경업금지 보상금 — 비과세로 산정한 달만 「복리후생비_비과세」 열로 갈린다. 과세로 산정한 4대보험
+            // 직원은 가르지 않았으므로(공제·명세서와 시트가 어긋나지 않게) 누구인지와 할 일을 알린다
+            w.nonCompeteTaxed?.length
+              ? `경업금지 보상금을 과세로 산정한 ${w.nonCompeteTaxed.length}명: ${w.nonCompeteTaxed.join(", ")}\n→ 이 사람들의 보상금은 「복리후생비_비과세」 열로 가르지 않고 세전급여에 그대로 두었습니다(비고에 금액).\n→ ` +
+                (w.nonCompeteNonTaxOn
+                  ? "비과세 처리 설정을 켜기 전에 산정한 기록입니다. 「급여 일괄 산정」을 다시 누른 뒤 받으세요(발송 완료된 행은 잠금 해제 먼저)."
+                  : "따로 적으려면 설정 → 회사 정보의 「경업금지 보상금 — 세무 처리」를 켜고 「급여 일괄 산정」을 다시 누른 뒤 받으세요.")
+              : "",
           ].filter(Boolean);
           if (msgs.length) alert("⚠️ 확인이 필요합니다\n\n" + msgs.join("\n\n"));
         }
@@ -448,6 +456,10 @@ export default function PayrollClient({ today }: { today: string }) {
             // 모르고 지나가지 않게 알린다(막지는 않는다 — 한 통장으로 받는 것도 정상이다)
             w.bizToSalaryAccount?.length
               ? `사업소득용 계좌가 없어 급여(근로소득) 계좌로 보내는 ${w.bizToSalaryAccount.length}명: ${w.bizToSalaryAccount.join(", ")}\n→ 근로소득과 다른 통장으로 받게 하려면 직원 정보 → 수정의 「사업소득용 계좌」를 넣은 뒤 다시 받으세요.`
+              : "",
+            // 실지급액이 경업금지 보상금보다 적은 사람 — 「…_보상금」 줄이 명세서의 보상금 금액에 못 미친다
+            w.nonCompeteShort?.length
+              ? `실지급액이 경업금지 보상금보다 적어 보상금 줄을 실지급액만큼만 실은 ${w.nonCompeteShort.length}명: ${w.nonCompeteShort.join(", ")}\n→ 급여에서 다 떼지 못한 공제가 보상금에서 빠진 달입니다. 공제 금액이 맞는지 확인하세요.`
               : "",
             // 산정한 뒤에 휴직·휴업 등록이 바뀐 사람 — 쉰 날의 급여까지 실려 있을 수 있다 (막지는 않는다)
             w.unpaidStale?.length
@@ -751,7 +763,7 @@ export default function PayrollClient({ today }: { today: string }) {
               className="btn-outline"
               onClick={() => exportForBank(false)}
               disabled={!!busy}
-              title="세후 실지급액을 은행 파일이체(대량이체)에 올릴 수 있는 엑셀로 받습니다"
+              title="세후 실지급액을 은행 파일이체(대량이체)에 올릴 수 있는 엑셀로 받습니다 — 퇴직유보금과 경업금지 보상금은 급여와 다른 줄로 나갑니다"
             >
               {busy === "bank" ? "만드는 중…" : "🏦 은행 이체 파일"}
             </button>

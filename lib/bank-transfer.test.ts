@@ -27,6 +27,7 @@ const rec = (
   bizIncomeP: o.bizIncomeP,
   bizTaxD: o.bizTaxD,
   bizLocalTaxD: o.bizLocalTaxD,
+  nonCompeteP: o.nonCompeteP,
   employee: {
     name: o.name,
     empNo: o.empNo ?? "1",
@@ -326,6 +327,194 @@ describe("계좌 일괄 등록 — 같은 양식을 거꾸로 읽는다", () => 
     expect(rows).toEqual([
       { rowNo: 2, name: "안정미", bankName: "기업은행", bankAccount: "50003160201010", kind: "PAY" },
       { rowNo: 3, name: "안정미", bankName: "우리은행", bankAccount: "1002833519064", kind: "RETENTION" },
+    ]);
+  });
+});
+
+/* ───────────── 경업금지 보상금 — 급여와 다른 줄로 (v1.69) ───────────── */
+//
+// 보상금은 계약서가 「임금 항목과 구분하여 지급」한다고 적는 돈이다(근로계약서 제4조 · 위탁계약서 제5조는
+// 「수수료와 별도로」). 그래서 이체 파일도 급여와 섞지 않고 **같은 계좌로 가는 다른 줄**로 낸다 —
+// 받는 사람 통장에 「유쌤_보상금」으로 찍힌다. 두 줄을 더하면 예전의 한 줄(실지급액)과 같다.
+
+describe("경업금지 보상금 — 급여와 다른 줄로 나간다", () => {
+  // 가상 강사: 실수령 3,160,000원 가운데 보상금 300,000원
+  const worker = (o: Partial<Parameters<typeof rec>[0]> = {}) =>
+    rec({ name: "가상강사", net: 3_160_000, nonCompeteP: 300_000, bankName: "국민", bankAccount: "455-40101-030548", ...o });
+
+  it("급여 줄에서 보상금만큼 빠지고, 같은 계좌로 보상금 줄이 따로 붙는다", () => {
+    const plan = build([worker()]);
+    expect(plan.rows).toEqual([
+      {
+        bank: "국민은행",
+        account: "45540101030548",
+        amount: 2_860_000,
+        holder: "가상강사",
+        depositMemo: "유쌤_7월급여",
+        withdrawMemo: "가상강사_7월",
+        kind: "PAY",
+        name: "가상강사",
+      },
+      {
+        bank: "국민은행",
+        account: "45540101030548",
+        amount: 300_000,
+        holder: "가상강사",
+        // 받는 사람 통장에 찍히는 문구 — 요청한 글자 그대로(약칭 + _보상금)
+        depositMemo: "유쌤_보상금",
+        // 학원 통장에는 누구의 어느 달 보상금인지 남는다(유보금 줄의 '…_7월유보' 와 같은 꼴)
+        withdrawMemo: "가상강사_7월보상",
+        kind: "NONCOMPETE",
+        name: "가상강사",
+      },
+    ]);
+    expect(plan.nonCompeteSplit).toEqual(["가상강사"]);
+    expect(plan.nonCompeteShort).toEqual([]);
+  });
+
+  it("두 줄을 더하면 실지급액 그대로다 — 나가는 돈의 합계는 바뀌지 않는다", () => {
+    const plan = build([worker(), rec({ name: "가상직원", net: 2_000_000 })]);
+    expect(plan.total).toBe(3_160_000 + 2_000_000);
+    expect(plan.rows.filter((r) => r.name === "가상강사").reduce((a, r) => a + r.amount, 0)).toBe(3_160_000);
+  });
+
+  it("보상금이 없는 사람은 예전 그대로 한 줄이다", () => {
+    for (const nonCompeteP of [undefined, null, 0, -1]) {
+      const plan = build([worker({ nonCompeteP })]);
+      expect(plan.rows).toHaveLength(1);
+      expect(plan.rows[0]).toMatchObject({ amount: 3_160_000, depositMemo: "유쌤_7월급여", kind: "PAY" });
+      expect(plan.nonCompeteSplit).toEqual([]);
+    }
+  });
+
+  it("순서는 사업소득(위탁) → 급여 → 보상금 → 퇴직유보금 — 종류별로 모아 은행 화면에서 훑기 쉽게", () => {
+    const plan = build([
+      worker({ payScheme: "INCENTIVE", retentionD: 50_000 }),
+      rec({ name: "가상직원", net: 2_000_000 }),
+      rec({ name: "가상위탁", net: 5_802_000, payScheme: "RATIO", nonCompeteP: 450_000 }),
+    ]);
+    expect(plan.rows.map((r) => `${r.name}:${r.kind}:${r.amount}`)).toEqual([
+      "가상위탁:PAY:5352000",
+      "가상강사:PAY:2860000",
+      "가상직원:PAY:2000000",
+      "가상위탁:NONCOMPETE:450000",
+      "가상강사:NONCOMPETE:300000",
+      "가상강사:RETENTION:50000",
+    ]);
+    expect(plan.total).toBe(5_802_000 + 3_160_000 + 2_000_000 + 50_000);
+  });
+
+  it("위탁계약자도 가른다 — 본 줄은 '사업소득', 보상금 줄은 같은 '…_보상금'", () => {
+    // 수수료 555만 + 보상금 45만에 3.3%(198,000원)가 함께 걸려 실지급 5,802,000원.
+    // 보상금 줄은 명세서의 보상금 금액 그대로이고, 원천징수분은 본 줄에서 빠져 있다
+    const plan = build([rec({ name: "가상위탁", net: 5_802_000, payScheme: "RATIO", incomeType: "FREELANCE", nonCompeteP: 450_000 })]);
+    expect(plan.rows.map((r) => [r.depositMemo, r.withdrawMemo, r.amount])).toEqual([
+      ["유쌤_7월사업소득", "가상위탁_7월", 5_352_000],
+      ["유쌤_보상금", "가상위탁_7월보상", 450_000],
+    ]);
+  });
+
+  it("예금주가 본인과 다르면(보호자 명의) 보상금 줄도 그 이름으로 나간다 — 급여 줄과 같은 통장이다", () => {
+    const plan = build([worker({ bankHolder: "가상보호자" })]);
+    expect(plan.rows.map((r) => r.holder)).toEqual(["가상보호자", "가상보호자"]);
+    expect(plan.rows[1].withdrawMemo).toBe("가상강사_7월보상"); // 학원 통장에는 직원 이름으로
+  });
+
+  it("퇴직유보금 통장·사업소득용 계좌가 따로 있어도 보상금은 급여 계좌로 간다", () => {
+    const plan = build([
+      worker({
+        payScheme: "INCENTIVE",
+        retentionD: 50_000,
+        retentionBank: "우리",
+        retentionAccount: "1002-833519064",
+        bizIncomeBank: "카카오뱅크",
+        bizIncomeAccount: "3333011234567",
+      }),
+    ]);
+    expect(plan.rows.map((r) => [r.kind, r.account])).toEqual([
+      ["PAY", "45540101030548"],
+      ["NONCOMPETE", "45540101030548"],
+      ["RETENTION", "1002833519064"],
+    ]);
+  });
+
+  it("계좌가 비면 두 줄 모두 만들지 않고, 이름은 한 번만 알린다", () => {
+    const plan = build([worker({ bankAccount: "" })]);
+    expect(plan.rows).toEqual([]);
+    expect(plan.missingAccount).toEqual(["가상강사"]);
+    expect(plan.nonCompeteSplit).toEqual([]);
+  });
+
+  it("실지급액이 보상금보다 적으면 보상금 줄만 실지급액만큼 나가고, 누구인지 알린다", () => {
+    // 급여에서 다 못 뗀 공제(주차비·실비 등)가 보상금까지 깎은 달 — 이체할 수 있는 돈은 실지급액뿐이다
+    const plan = build([worker({ net: 250_000 })]);
+    expect(plan.rows).toEqual([
+      expect.objectContaining({ kind: "NONCOMPETE", amount: 250_000, depositMemo: "유쌤_보상금" }),
+    ]);
+    expect(plan.total).toBe(250_000);
+    expect(plan.nonCompeteShort).toEqual(["가상강사(보상금 300,000원 중 250,000원)"]);
+    expect(plan.zeroAmount).toEqual([]);
+    // 실지급액이 보상금과 꼭 같으면 급여 줄이 없을 뿐 모자란 것은 아니다
+    const exact = build([worker({ net: 300_000 })]);
+    expect(exact.rows.map((r) => [r.kind, r.amount])).toEqual([["NONCOMPETE", 300_000]]);
+    expect(exact.nonCompeteShort).toEqual([]);
+  });
+
+  it("실지급액이 0 이하면 보상금이 있어도 줄이 없다 — 지급액 0원으로 알린다", () => {
+    for (const net of [0, -10_000]) {
+      const plan = build([worker({ net })]);
+      expect(plan.rows).toEqual([]);
+      expect(plan.zeroAmount).toEqual(["가상강사"]);
+      expect(plan.nonCompeteSplit).toEqual([]);
+      expect(plan.nonCompeteShort).toEqual([]);
+    }
+  });
+
+  it("비율제 근로계약(상한) — 보상금은 이 회사 파일에서만 갈리고, 별도 사업장 파일에는 실리지 않는다", () => {
+    // 실수령 6,202,150 = 이 회사 4,800,000(비율급 4,350,000 + 보상금 450,000) + 별도 사업장 1,402,150
+    const r = rec({
+      name: "가상강사",
+      net: 6_202_150,
+      payScheme: "RATIO",
+      ratioEmployee: true,
+      bizIncomeP: 1_450_000,
+      bizTaxD: 43_500,
+      bizLocalTaxD: 4_350,
+      nonCompeteP: 450_000,
+    });
+    const company = build([r]);
+    expect(company.rows.map((x) => [x.depositMemo, x.amount])).toEqual([
+      ["유쌤_7월급여", 4_350_000],
+      ["유쌤_보상금", 450_000],
+    ]);
+    const biz = buildTransferRows({ year: 2026, month: 7, alias: "가상A", records: [r], payer: "BIZ" });
+    expect(biz.rows.map((x) => [x.depositMemo, x.amount])).toEqual([["가상A_7월사업소득", 1_402_150]]);
+    expect(biz.nonCompeteSplit).toEqual([]);
+    expect(company.total + biz.total).toBe(6_202_150);
+  });
+
+  it("약칭이 바뀌면 보상금 줄의 문구도 따라간다", () => {
+    const plan = buildTransferRows({ year: 2026, month: 11, alias: "가상학원", records: [worker()] });
+    expect(plan.rows.map((r) => r.depositMemo)).toEqual(["가상학원_11월급여", "가상학원_보상금"]);
+    expect(plan.rows[1].withdrawMemo).toBe("가상강사_11월보상");
+  });
+
+  it("워크북에 그대로 실리고, 다시 읽으면 급여 계좌로 읽힌다 — 유보금·사업소득용 계좌로 잘못 들어가지 않는다", () => {
+    const { buffer } = buildBankTransferWorkbook({ year: 2026, month: 7, alias: "유쌤", records: [worker()] });
+    const wb = XLSX.read(buffer, { type: "buffer" });
+    const aoa = XLSX.utils.sheet_to_json<any[]>(wb.Sheets[wb.SheetNames[0]], { header: 1, blankrows: false, raw: true });
+    expect(aoa[0]).toEqual(TRANSFER_HEADER);
+    expect(aoa.slice(1).map((r) => r.slice(0, 6))).toEqual([
+      ["국민은행", "45540101030548", 2_860_000, "가상강사", "유쌤_7월급여", "가상강사_7월"],
+      ["국민은행", "45540101030548", 300_000, "가상강사", "유쌤_보상금", "가상강사_7월보상"],
+    ]);
+    // 계좌 일괄 등록으로 되읽기 — 보상금 줄은 급여 계좌와 같은 통장이다
+    const { rows } = parseBankAccountWorkbook(buffer);
+    expect(rows.map((r) => r.kind)).toEqual(["PAY", "PAY"]);
+    const plan = planBankAccounts(rows, [{ id: 1, name: "가상강사" }]);
+    expect(plan.rows.map((r) => r.data)).toEqual([
+      { bankName: "국민은행", bankAccount: "45540101030548" },
+      { bankName: "국민은행", bankAccount: "45540101030548" },
     ]);
   });
 });

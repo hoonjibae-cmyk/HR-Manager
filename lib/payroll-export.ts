@@ -18,6 +18,16 @@
 //
 // 실비정산·기타공제는 평소 비어 있어 원래 시트에 열이 없다. 값이 있는 달에만 열을 붙여
 // **합계가 어긋나지 않게** 한다(조용히 빼면 입금액이 안 맞는다).
+//
+// **경업금지 보상금은 급여 열에서 빼 「복리후생비_비과세」 열로 따로 적는다**(v1.69 요청 — 「보상금을 따로 빼서
+// 표기(복리후생비_비과세로 표기)」). 보상금을 비과세로 처리해 산정한 달(`breakdown.nonCompeteNonTax` — 회사 설정
+// 스위치)의 금액만이다. 세전급여·세전총계·입금액 **어디에도 넣지 않는다** — 위의 두 식은 예전 그대로이고,
+//   실지급 = 입금액(공제후) + 복리후생비_비과세
+// 가 된다. 은행 이체 파일(lib/bank-transfer.ts)이 같은 금액을 급여와 다른 줄(「…_보상금」)로 내므로
+// 시트의 입금액 = 급여 줄, 복리후생비_비과세 = 보상금 줄로 한 줄씩 맞는다.
+//  · 과세로 산정한 달(스위치를 끄고 산정)은 가르지 않는다 — 공제·명세서가 과세로 나간 돈을 시트만 비과세라고
+//    적으면 서로 다른 문서가 된다. 예전처럼 세전급여에 두고 비고에 금액을 적으며, 누구인지 돌려준다(화면이 알린다).
+//  · 위탁·사업소득(3.3%)의 보상금도 가르지 않는다 — 수수료와 함께 3.3% 가 걸린 돈이다(강의위탁계약서 제5조).
 
 // xlsx-js-style: SheetJS 0.18.5 에 셀 서식(cell.s)을 얹은 포크 — 세무사에게 나가는 표라
 // 머리글·테두리·합계 강조가 있어야 읽힌다. **은행 이체 파일(lib/bank-transfer.ts)은 그대로
@@ -25,6 +35,8 @@
 import * as XLSX from "xlsx-js-style";
 import { variableOvertimeOf } from "./payroll";
 import { recordSplit } from "./ratio-employee";
+import { isContractorContract } from "./constants";
+import { nonCompeteWithdrawMemo } from "./bank-account";
 import { nonCompeteNonTaxOf } from "./non-compete";
 import { readUnpaidLeaveMeta, unpaidLeaveNote } from "./unpaid-leave";
 
@@ -49,11 +61,13 @@ export interface ExportPayrollRecord {
   mealP: number;
   carP: number;
   /**
-   * 경업금지 보상금 — 세전급여 안에 들어 있다(열을 따로 두지 않는다). **비고에 금액을 적는다** — 세무대리인이
-   * 원천징수·4대보험 기준을 내려면 그 달 금액이 시트에 있어야 한다. 회사 설정으로 비과세 처리해 산정한 달이면
-   * 그 사실도 함께 적는다(아래 `breakdown`).
+   * 경업금지 보상금. **비과세로 처리해 산정한 달**(아래 `breakdown` 의 `nonCompeteNonTax`)은 급여 열에서 빼
+   * 「복리후생비_비과세」 열에 따로 적는다(v1.69). 과세로 산정한 달과 위탁·3.3% 는 세전급여 안에 둔 채
+   * **비고에 금액을 적는다** — 세무대리인이 원천징수·4대보험 기준을 내려면 그 달 금액이 시트에 있어야 한다.
    */
   nonCompeteP?: number | null;
+  /** 비율제 근로계약으로 산정한 기록(스냅샷) — 위탁 여부를 가릴 때 쓴다(완전비율제는 기본이 위탁이다) */
+  ratioEmployee?: boolean | null;
   /**
    * 산출 근거(JSON) — 보상금을 비과세로 처리해 산정한 달인지(`nonCompeteNonTax`)와
    * 그 달 산정에 쓴 휴직·휴업(`unpaidLeave` — 무급휴직·유급휴직·휴업)을 읽는다
@@ -82,7 +96,15 @@ export interface ExportPayrollRecord {
   expenseD: number;
   otherD: number;
   net: number;
-  employee: { name: string; empNo: string; rrn?: string | null; resignDate?: Date | string | null };
+  employee: {
+    name: string;
+    empNo: string;
+    rrn?: string | null;
+    resignDate?: Date | string | null;
+    /** 위탁계약 여부 — 과세로 산정한 보상금을 '4대보험 직원' 의 것으로 알릴지 가린다 */
+    isContractor?: boolean | null;
+    ratioEmployee?: boolean | null;
+  };
 }
 
 /** 별도 사업장 시트 한 줄 — 비율제 근로자의 근로소득 상한 초과분(사업소득 3.3%) */
@@ -111,6 +133,16 @@ export interface ExportRow {
   parking: number; // 월정기주차비(50%)차감
   expense: number; // 실비 정산(±)
   otherDeduct: number; // 기타공제
+  /**
+   * 복리후생비_비과세 — 비과세로 처리해 산정한 달의 경업금지 보상금. **급여 열(세전급여·세전총계·입금액)에
+   * 들지 않는다** — 실지급 = 입금액 + 이 금액. 가를 것이 없으면 0.
+   */
+  welfareNonTax: number;
+  /**
+   * 4대보험 근로계약의 보상금인데 **과세로 산정한 달**이라 가르지 않았다(세전급여에 그대로 있다).
+   * 설정을 켜고 다시 산정하면 갈린다 — 화면이 누구인지 알린다. 위탁·3.3% 는 해당이 없다(언제나 false).
+   */
+  nonCompeteTaxed: boolean;
   note: string; // 기타 (원천징수 방식)
   id: string; // 주민등록번호
   /** 재직 상태 — 그 달(또는 그 전)에 퇴직했으면 '퇴직', 아니면 빈칸 */
@@ -169,6 +201,12 @@ export function statutoryDeductionOf(r: ExportPayrollRecord): number {
  */
 export { variableOvertimeOf };
 
+/**
+ * 경업금지 보상금을 따로 적는 열의 머리글 — 회사가 보상금을 복리후생비 성격의 비과세로 처리하기로 해서
+ * 이 이름으로 적는다(v1.69 요청). 화면의 경고·시트의 주석·비고가 같은 글자를 쓴다.
+ */
+export const WELFARE_NONTAX_HEADER = "복리후생비_비과세";
+
 export function buildExportRow(r: ExportPayrollRecord, payDate: string, status = ""): ExportRow {
   const overtimePay = variableOvertimeOf(r);
   const unusedLeavePay = r.unusedLeaveP || 0;
@@ -183,21 +221,35 @@ export function buildExportRow(r: ExportPayrollRecord, payDate: string, status =
     bizTaxD: r.bizTaxD,
     bizLocalTaxD: r.bizLocalTaxD,
   });
-  const gross = split.wage.gross;
+  // 경업금지 보상금 — 보상금은 언제나 이 회사가 지급하므로 본표 몫이다.
+  //  · **비과세로 처리해 산정한 달**(v1.59 — 그 달 산정이 남긴 표시): 급여 열에서 빼 「복리후생비_비과세」 열에
+  //    따로 적는다(v1.69). 지금 설정이 아니라 그 달 실제로 산정한 방식이다 — 공제·명세서와 같은 근거여야 한다.
+  //  · 과세로 산정한 달·위탁·3.3%: 세전급여에 든 채 비고에 금액만 적는다(예전 그대로).
+  const nonCompete = Math.max(Math.round(r.nonCompeteP ?? 0), 0);
+  const welfareNonTax = nonCompete > 0 && nonCompeteNonTaxOf(r.breakdown) ? nonCompete : 0;
+  // 과세로 산정한 '4대보험 근로계약' 의 보상금 — 가르지 못한 사람(엔진의 insured 와 같은 판정)
+  const insured =
+    r.incomeType !== "FREELANCE" &&
+    !isContractorContract({
+      payScheme: r.payScheme ?? undefined,
+      isContractor: r.employee.isContractor,
+      ratioEmployee: r.ratioEmployee ?? r.employee.ratioEmployee,
+    });
+  const nonCompeteTaxed = nonCompete > 0 && !welfareNonTax && insured;
+  // 급여 열의 총계·입금액 — 복리후생비_비과세로 가른 보상금은 빼고 잡는다(급여와 따로 이체하는 돈이다)
+  const gross = split.wage.gross - welfareNonTax;
+  const netPay = split.wage.net - welfareNonTax;
   // 세전급여 = 총계에서 따로 열이 있는 항목들을 뺀 나머지
   // (기본급·주휴·직책수당·식대·차량유지비 + **포괄임금 약정분**이 여기 뭉쳐 들어간다.
   //  약정분은 계약된 월 급여의 일부이므로 오버타임이 아니라 급여 쪽에 있어야 맞다 — 원래 시트가 그렇다)
   // **유급휴직 급여·휴업수당(`leavePayP`)도 여기 들어간다** — 그 기간의 기본급 대신 나간 임금이라 열을 따로 두지
   // 않고, 얼마가 그 돈인지는 비고에 적는다(아래 leaveNote. 열을 더하면 원래 시트의 열 관계가 달라진다)
   const basePay = gross - incentive - overtimePay - unusedLeavePay - bonus;
-  // 경업금지 보상금 — 세전급여에 들어 있는 금액을 비고에 밝힌다(보상금은 언제나 이 회사가 지급하므로 본표 몫이다).
-  // 회사 설정으로 **비과세 처리해 산정한 달**이면 그 사실을 함께 적는다(v1.59) — 세무대리인이 원천징수·4대보험
-  // 기준을 낼 때 이 금액을 빼야 하는지가 시트에 있어야 한다. 과세로 산정한 달은 금액만 적는다(예전 그대로).
-  const nonCompete = Math.max(Math.round(r.nonCompeteP ?? 0), 0);
   const ncNote =
     nonCompete > 0
-      ? ` · 경업금지 보상금 ${nonCompete.toLocaleString("ko-KR")}원 포함` +
-        (nonCompeteNonTaxOf(r.breakdown) ? "(비과세 처리)" : "")
+      ? ` · 경업금지 보상금 ${nonCompete.toLocaleString("ko-KR")}원 ` +
+        // '별도' = 급여 열(세전급여·세전총계·입금액)에 들지 않았다 / '포함' = 세전급여 안에 있다
+        (welfareNonTax ? `별도(${WELFARE_NONTAX_HEADER})` : "포함")
       : "";
   // 휴직·휴업 — 세전급여가 왜 계약 월 급여와 다른지가 시트에 있어야 한다. 세무대리인이 보수 변동·휴직
   // 신고를 판단할 때도 기간이 필요하다(표시만 있으면 날짜를 따로 묻게 된다 — 재직 상태 열과 같은 이유).
@@ -216,11 +268,13 @@ export function buildExportRow(r: ExportPayrollRecord, payDate: string, status =
     bonus,
     grossTotal: gross,
     deduction: statutoryDeductionOf(r),
-    netPay: split.wage.net,
+    netPay,
     retention: r.retentionD || 0,
     parking: r.parkingD || 0,
     expense: r.expenseD || 0,
     otherDeduct: r.otherD || 0,
+    welfareNonTax,
+    nonCompeteTaxed,
     note:
       (r.incomeType === "FREELANCE"
         ? "3.3% 적용"
@@ -282,7 +336,17 @@ export function buildPayrollExportWorkbook(args: {
   records: ExportPayrollRecord[];
   /** 별도 사업장(사업소득 지급처) 상호 — 상한 초과분 시트 제목에 적는다 */
   bizPayerName?: string | null;
-}): { buffer: Buffer; rows: ExportRow[]; bizRows: BizExportRow[]; mismatches: string[]; missingId: string[] } {
+}): {
+  buffer: Buffer;
+  rows: ExportRow[];
+  bizRows: BizExportRow[];
+  mismatches: string[];
+  missingId: string[];
+  /** 「복리후생비_비과세」 열로 보상금을 가른 사람 — 없으면 그 열도 없다 */
+  welfareNonTax: string[];
+  /** 4대보험 근로계약인데 보상금을 과세로 산정해 가르지 못한 사람 — 화면이 알린다(설정을 켜고 다시 산정) */
+  nonCompeteTaxed: string[];
+} {
   const payDate = payDateOf(args.year, args.month, args.payday);
   const rows = args.records.map((r) =>
     buildExportRow(r, payDate, exportStatusOf(r.employee.resignDate, args.year, args.month))
@@ -294,6 +358,9 @@ export function buildPayrollExportWorkbook(args: {
   // 평소 0 인 열은 원래 시트에 없다 — 값이 있는 달에만 붙여 합계가 맞게 한다
   const hasExpense = rows.some((r) => r.expense !== 0);
   const hasOther = rows.some((r) => r.otherDeduct !== 0);
+  // 복리후생비_비과세(경업금지 보상금) — 가른 사람이 있는 달에만 붙인다. **숫자 열의 맨 끝**(기타 앞)이다:
+  // 세무사무소가 늘 보던 앞쪽 열(세전급여 … 주차비)의 자리가 밀리지 않고, 급여 열의 두 식에 끼어들지도 않는다
+  const hasWelfare = rows.some((r) => r.welfareNonTax !== 0);
 
   const header = [
     "",
@@ -310,6 +377,7 @@ export function buildPayrollExportWorkbook(args: {
     "월정기주차비(50%)차감",
     ...(hasExpense ? ["실비 정산(±)"] : []),
     ...(hasOther ? ["기타공제"] : []),
+    ...(hasWelfare ? [WELFARE_NONTAX_HEADER] : []),
     "기타",
     "ID",
     "재직 상태",
@@ -330,6 +398,7 @@ export function buildPayrollExportWorkbook(args: {
     r.parking || null,
     ...(hasExpense ? [r.expense || null] : []),
     ...(hasOther ? [r.otherDeduct || null] : []),
+    ...(hasWelfare ? [r.welfareNonTax || null] : []),
     r.note,
     r.id,
     r.status,
@@ -352,6 +421,7 @@ export function buildPayrollExportWorkbook(args: {
     sum((r) => r.parking),
     ...(hasExpense ? [sum((r) => r.expense)] : []),
     ...(hasOther ? [sum((r) => r.otherDeduct)] : []),
+    ...(hasWelfare ? [sum((r) => r.welfareNonTax)] : []),
     "",
     "",
     rows.some((r) => r.status) ? `퇴직 ${rows.filter((r) => r.status).length}명` : "",
@@ -359,6 +429,20 @@ export function buildPayrollExportWorkbook(args: {
 
   const title = `${args.companyName} · ${args.year}년 ${args.month}월 급여자료 (지급일 ${payDate})`;
   const aoa: any[][] = [[title], header, ...body, total];
+  // 표 아래 줄 가운데 **경고가 아닌 풀이** — 붉게 칠하지 않는다(정상인 달에 경고처럼 보이면 경고가 무뎌진다)
+  const plainRows = new Set<number>();
+  if (hasWelfare) {
+    aoa.push([]);
+    plainRows.add(aoa.length);
+    aoa.push([
+      `※ ${WELFARE_NONTAX_HEADER} = 경업금지 보상금(비과세 처리). 세전급여·세전총계·입금액(공제후)에 넣지 않았습니다 — ` +
+        // 학원 통장에 찍히는 문구를 적는다 — 이 시트를 통장 내역과 맞춰 보는 쪽(세무사무소)이 보는 것은 출금 내역이다
+        `급여와 구분해 지급하는 금액이라 은행 이체 파일에도 급여와 다른 줄(출금통장표시 「${nonCompeteWithdrawMemo(
+          "이름",
+          args.month
+        )}」)로 실립니다.`,
+    ]);
+  }
 
   // 합계가 어긋난 행은 시트 안에 남긴다 (조용히 넘기면 신고가 틀어진다)
   const mismatches = rows
@@ -444,9 +528,9 @@ export function buildPayrollExportWorkbook(args: {
       });
     }
   }
-  // 경고 줄 — 붉게
+  // 경고 줄 — 붉게. 풀이 줄(plainRows)은 머리글 색으로 차분하게
   for (let r = totalRow + 1; r < aoa.length; r++)
-    put(r, 0, { font: { sz: 10, bold: true, color: { rgb: RED } } });
+    put(r, 0, { font: plainRows.has(r) ? { sz: 10, color: { rgb: NAVY } } : { sz: 10, bold: true, color: { rgb: RED } } });
 
   // 기타(비고) 칸 — 경업금지 보상금·휴직·휴업(기간과 휴업수당 금액)이 붙으면 길어진다. 가장 긴 비고에 맞춰
   // 넓힌다(한글은 두 칸으로 센다).
@@ -458,7 +542,10 @@ export function buildPayrollExportWorkbook(args: {
   ws["!cols"] = [
     { wch: 14 }, // 이름
     { wch: 10 }, // 지급일
-    ...Array.from({ length: lastNumCol - firstNumCol + 1 }, () => ({ wch: 13 })),
+    // 숫자 열 — 복리후생비_비과세는 머리글이 길어 한 줄에 들어가게 조금 넓힌다(좁으면 '…비과' / '세' 로 꺾인다)
+    ...Array.from({ length: lastNumCol - firstNumCol + 1 }, (_, i) => ({
+      wch: hasWelfare && firstNumCol + i === lastNumCol ? 19 : 13,
+    })),
     { wch: noteWch }, // 기타
     { wch: 17 }, // ID
     { wch: 17 }, // 재직 상태 (퇴직 + 날짜)
@@ -471,7 +558,15 @@ export function buildPayrollExportWorkbook(args: {
   // 비율제 근로자의 근로소득 상한 초과분 — 지급처가 다른 사업장이라 신고도 따로다. 시트를 갈라 낸다
   if (bizRows.length) XLSX.utils.book_append_sheet(wb, bizSheet(args, payDate, bizRows), "별도 사업장 사업소득");
   const buffer = XLSX.write(wb, { type: "buffer", bookType: "xlsx" }) as Buffer;
-  return { buffer, rows, bizRows, mismatches, missingId };
+  return {
+    buffer,
+    rows,
+    bizRows,
+    mismatches,
+    missingId,
+    welfareNonTax: rows.filter((r) => r.welfareNonTax !== 0).map((r) => r.name),
+    nonCompeteTaxed: rows.filter((r) => r.nonCompeteTaxed).map((r) => r.name),
+  };
 }
 
 /** 별도 사업장 시트 — 성명·지급액·소득세·지방소득세·차인지급액·ID */
