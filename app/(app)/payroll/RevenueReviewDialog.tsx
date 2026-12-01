@@ -22,6 +22,8 @@ export default function RevenueReviewDialog({employeeId,year,month,onClose,onSav
   const source=data?.review?.sourceSnapshot || data?.currentSource;
   const frozen=data?.locked || data?.needsRefresh || data?.currentSource?.rosterStale || data?.review?.status==='CONFIRMED';
   const edit=(id:number,patch:Partial<Edit>)=>setRows(prev=>prev.map(r=>r.studentId===id?{...r,...patch,...(patch.reviewed===undefined?{reviewed:false}:{})}:r));
+  const allReviewed=rows.length>0 && rows.every(r=>r.reviewed);
+  const confirmAll=()=>{if(!frozen && !busy)setRows(prev=>prev.map(r=>({...r,reviewed:true})));};
   async function refresh() {
     if(!window.confirm('현재 입력·확정 내역을 이력에 남기고, 최신 원본으로 다시 검토하시겠습니까? 학생별 확인을 다시 진행해야 합니다.')) return;
     setBusy('refresh');setError('');
@@ -56,7 +58,11 @@ export default function RevenueReviewDialog({employeeId,year,month,onClose,onSav
       {data?.review?.status==='CONFIRMED' && <p className="text-emerald-700 text-sm mb-2">최종확정 · {data.review.finalizedBy} · {data.review.calculatedAt?'급여 산정 반영 완료':'급여 산정 대기'}</p>}
       {!data && <p className="p-8 text-slate-500" role="status">{busy?'학생카드 수납 자료를 불러오는 중…':'자료를 불러오지 못했습니다.'}</p>}
       {source && <>
-        <p className="text-xs text-slate-500 mb-3">기준 수강료 × 수업횟수/8회(최대 1개월)와 청구액을 비교합니다. 신규 첫 달의 응시료 5,000원 차감이 확인되면 보정액을 별도로 가산합니다. 모든 학생을 한 명씩 확인해 주세요.</p>
+        <p className="text-xs text-slate-500 mb-3">기준 수강료 × 수업횟수/8회(최대 1개월)와 청구액을 비교합니다. 신규 첫 달의 응시료 5,000원 차감이 확인되면 보정액을 별도로 가산합니다. 내용을 검토한 뒤 건별 확인 또는 전체확인으로 표시해 주세요.</p>
+        <div className="flex justify-between items-center gap-3 mb-2">
+          <span className="text-sm text-slate-500" aria-live="polite">확인 {rows.filter(r=>r.reviewed).length}/{rows.length}명</span>
+          <button className="btn" disabled={!!frozen || !!busy || !rows.length || allReviewed} onClick={confirmAll}>전체확인</button>
+        </div>
         <div className="overflow-auto min-h-0 flex-1 border rounded-lg">
           <table className="text-xs w-full min-w-[1250px]">
             <thead className="sticky top-0 bg-slate-100 z-10"><tr>{['학생 / 학교','반 · 수업횟수','월 기준 / 회차 예상','정산 청구액','응시료 보정','산정 매출액 (수정 가능)','비고 / 차이 근거','건별 확인'].map((t,i)=><th key={t} className={`p-2 text-left border-b ${i===7?'sticky right-0 bg-slate-100 border-l min-w-[72px]':''}`}>{t}</th>)}</tr></thead>
@@ -85,6 +91,7 @@ export default function RevenueReviewDialog({employeeId,year,month,onClose,onSav
         <div className="flex justify-between items-center gap-3 pt-4 flex-wrap">
           <div><strong>산정 매출 합계 {won(rows.reduce((n,r)=>n+(Number.isFinite(r.amount)?r.amount:0),0))}</strong><span className="ml-3 text-sm text-slate-500">확인 {rows.filter(r=>r.reviewed).length}/{rows.length}명</span></div>
           <div className="flex gap-2">
+            <button className="btn" disabled={!!frozen || !!busy || !rows.length || allReviewed} onClick={confirmAll}>전체확인</button>
             {!data?.locked && <button className="btn" onClick={refresh} disabled={!!busy || data?.currentSource?.rosterStale}>원본 새로 불러오기</button>}
             {!frozen && <><button className="btn" onClick={()=>save(false)} disabled={!!busy || rows.some(r=>!Number.isInteger(r.amount))}>검토 저장</button><button className="btn-primary" disabled={!!busy || !valid} onClick={()=>save(true)}>매출 최종확정</button></>}
             {data?.review?.status==='CONFIRMED' && !data.review.calculatedAt && !data?.needsRefresh && !data?.currentSource?.rosterStale && !data?.locked && <button className="btn-primary" disabled={!!busy} onClick={retry}>급여 반영 다시 시도</button>}
