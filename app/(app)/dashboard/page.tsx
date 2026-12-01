@@ -343,6 +343,8 @@ export default async function Dashboard() {
             <b>서명본 스캔</b>을 올려야 상호 합의가 끝난 것으로 보고 내려갑니다.
             기한이 지난 건도 계속 남습니다.
           </p>
+          {/* 휴대폰에서는 표가 화면보다 넓다 — 이 칸 안에서 옆으로 밀게 한다(안 감싸면 페이지째 옆으로 밀린다) */}
+          <div className="overflow-x-auto">
           <table className="w-full">
             <thead>
               <tr>
@@ -398,6 +400,7 @@ export default async function Dashboard() {
               ))}
             </tbody>
           </table>
+          </div>
         </div>
       )}
     </div>

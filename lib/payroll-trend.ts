@@ -266,6 +266,33 @@ export function chartPoints(
 }
 
 /**
+ * 달 이름(`26.11`)을 **몇 달에 하나씩** 적을지 — 달 사이 간격이 이름 한 칸(`slot`)보다 좁으면 건너뛴다.
+ *
+ * 그래프는 놓인 자리의 폭을 따라간다(넓은 모니터에서는 넓게, 휴대폰에서는 최소 폭). 글자 크기는 화면마다
+ * 같으므로 달이 많은데 폭이 좁으면 이름끼리 닿는다 — 예전에는 그림을 통째로 줄여(글자까지) 피했는데,
+ * 그러면 휴대폰에서 글자가 7px 로 내려앉았다. 줄이지 않고 **이름을 솎는다**(점과 선은 달마다 그대로 있다).
+ *
+ * `width` 는 점을 펴는 안쪽 폭(여백을 뺀 값). 1 이면 달마다 적는다.
+ */
+export function labelStride(count: number, width: number, slot = 36): number {
+  if (count <= 1 || width <= 0) return 1;
+  return Math.max(1, Math.ceil(slot / (width / (count - 1))));
+}
+
+/**
+ * i 번째 달의 이름을 적는가.
+ *
+ *  · **가장 최근 달은 늘 적는다** — 거기서부터 거꾸로 `stride` 칸마다. 앞에서부터 세면 달 수에 따라
+ *    정작 가장 궁금한 이번 달 이름이 빠진다.
+ *  · 마우스로 짚은 달(`hover`)은 건너뛴 달이어도 적고, 그 이름과 닿을 옆 이름은 그동안 비킨다.
+ */
+export function labelShown(i: number, count: number, stride: number, hover: number | null = null): boolean {
+  if (hover === i) return true;
+  if ((count - 1 - i) % stride !== 0) return false;
+  return hover == null || Math.abs(hover - i) >= stride;
+}
+
+/**
  * 세로 눈금의 위끝 — 데이터 최댓값보다 **조금 위의 깔끔한 수**로 올린다.
  *
  * 최댓값을 그대로 위끝으로 쓰면 두 가지가 나쁘다: ① 가장 높은 점이 천장에 딱 붙어

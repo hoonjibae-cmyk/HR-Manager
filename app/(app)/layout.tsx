@@ -24,7 +24,9 @@ export default async function AppLayout({
         version={versionLabel()}
         commit={COMMIT_SHA}
       />
-      <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 max-w-[1400px]">{children}</main>
+      {/* 본문에 최대 폭을 두지 않는다 — 1400px 로 묶어 두면 와이드 모니터에서 오른쪽이 통째로 비고,
+          그러면서도 급여 표는 칸이 모자라 옆으로 밀어 봐야 했다. 창 폭을 끝까지 쓴다. */}
+      <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8">{children}</main>
     </div>
   );
 }

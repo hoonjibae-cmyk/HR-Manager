@@ -7,6 +7,8 @@ import {
   grossOf,
   chartPoints,
   chartTicks,
+  labelShown,
+  labelStride,
   niceMax,
   shortWon,
   trendChoices,
@@ -213,6 +215,45 @@ describe("chartPoints — 좌표", () => {
   it("값이 없거나 최댓값이 0이어도 터지지 않는다", () => {
     expect(chartPoints([], 0, 200, 80)).toEqual([]);
     expect(chartPoints([0, 0], 0, 200, 80).every((p) => p.y === 80)).toBe(true);
+  });
+});
+
+describe("labelStride / labelShown — 달 이름이 서로 닿지 않게", () => {
+  // 그래프는 놓인 자리의 폭을 따라가므로(넓은 모니터 ↔ 휴대폰) 달 사이 간격이 화면마다 다르다
+  it("간격이 이름 한 칸보다 넓으면 달마다 적는다", () => {
+    expect(labelStride(12, 648)).toBe(1); // 예전 고정 폭(720)
+    expect(labelStride(12, 440)).toBe(1); // 휴대폰 최소 폭(32rem)
+    expect(labelStride(36, 2184)).toBe(1); // 넓은 모니터 — 3년치도 달마다
+  });
+
+  it("좁으면 몇 달에 하나씩 건너뛴다", () => {
+    expect(labelStride(24, 440)).toBe(2);
+    expect(labelStride(36, 440)).toBe(3);
+    expect(labelStride(60, 440)).toBe(5);
+  });
+
+  it("달이 하나뿐이거나 폭을 아직 모르면 1 (0으로 나누지 않는다)", () => {
+    expect(labelStride(0, 440)).toBe(1);
+    expect(labelStride(1, 440)).toBe(1);
+    expect(labelStride(12, 0)).toBe(1);
+  });
+
+  it("**가장 최근 달은 늘 적는다** — 거기서부터 거꾸로 센다", () => {
+    const shown = (n: number, stride: number) =>
+      Array.from({ length: n }, (_, i) => i).filter((i) => labelShown(i, n, stride));
+    expect(shown(5, 1)).toEqual([0, 1, 2, 3, 4]);
+    expect(shown(5, 2)).toEqual([0, 2, 4]);
+    expect(shown(6, 2)).toEqual([1, 3, 5]);
+    expect(shown(7, 3)).toEqual([0, 3, 6]);
+  });
+
+  it("짚은 달은 건너뛴 달이어도 적고, 그 이름과 닿을 옆 이름은 잠깐 비킨다", () => {
+    const shown = (n: number, stride: number, hover: number) =>
+      Array.from({ length: n }, (_, i) => i).filter((i) => labelShown(i, n, stride, hover));
+    expect(shown(5, 2, 3)).toEqual([0, 3]); // 2·4 가 비킨다
+    expect(shown(5, 2, 2)).toEqual([0, 2, 4]); // 원래 적던 달이면 그대로
+    expect(shown(7, 3, 4)).toEqual([0, 4]); // 3 은 닿고(1칸) 6 도 닿는다(2칸)
+    expect(shown(5, 1, 3)).toEqual([0, 1, 2, 3, 4]); // 달마다 적을 때는 아무도 안 비킨다
   });
 });
 

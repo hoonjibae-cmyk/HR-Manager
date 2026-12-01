@@ -249,7 +249,8 @@ export default function SeveranceTable({
         </FilterBar>
 
         <div className="flex-1 min-h-0 overflow-auto">
-          <table className="table">
+          {/* `w-full` — 폭을 주지 않으면 표가 내용 폭만큼만 서서, 넓은 화면에서 카드 왼쪽에 몰리고 오른쪽이 빈다 */}
+          <table className="w-full">
             <thead className="sticky-head">
               <SortHead sort={sort} onSort={toggle} />
             </thead>

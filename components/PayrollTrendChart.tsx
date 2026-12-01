@@ -1,10 +1,12 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { won } from "@/lib/format";
 import {
   buildPayrollTrend,
   chartPoints,
+  labelShown,
+  labelStride,
   niceRange,
   shortWon,
   TREND_MODE_LABEL,
@@ -25,9 +27,50 @@ const COLORS = [
   "#475569", // slate
 ];
 
-const W = 720; // 그리기 영역 (viewBox 기준 — 실제 폭은 CSS 가 정한다)
+/**
+ * 그리기 폭의 **첫 값** — 서버와 브라우저의 첫 그림이 같아야 하므로(하이드레이션) 상수로 시작하고,
+ * 화면에 붙은 뒤 실제 폭을 재서 갈아 끼운다(`useChartWidth`).
+ */
+const W0 = 720;
 const H = 200;
 const PAD = { top: 12, right: 16, bottom: 26, left: 56 };
+
+// 서버에는 레이아웃 단계가 없다 — 브라우저에서만 '그리기 전' 에 재고, 서버에서는 아무 일도 하지 않는다
+const useBeforePaint = typeof window === "undefined" ? useEffect : useLayoutEffect;
+
+/**
+ * 그래프가 **놓인 자리의 폭**을 따라간다 — viewBox 의 폭을 실제 픽셀 폭과 같게 잡는다.
+ *
+ * 폭을 720 으로 못박아 두면 높이가 고정이라 그림이 720px 로만 그려지고 **넓은 카드 한가운데에 작게 뜬다**
+ * (본문 폭 제한을 풀자 2,200px 카드에 720px 그래프가 남았다). 그렇다고 비율을 풀어 늘리면
+ * (`preserveAspectRatio="none"`) 글자와 점이 옆으로 퍼진다. viewBox 를 실제 폭에 맞추면 1:1 이라
+ * 글자 크기·선 굵기는 그대로이고 **달 사이 간격만 벌어진다**.
+ *
+ * 재는 대상은 감싼 칸이 아니라 **svg 자신**이다 — 좁은 화면에서는 `min-w` 가 걸려 svg 가 칸보다 넓다
+ * (그때는 칸이 옆으로 밀린다). 칸 폭을 쓰면 그 최소 폭을 무시하고 달 이름끼리 겹친다.
+ */
+function useChartWidth(shown: boolean) {
+  const box = useRef<HTMLDivElement>(null);
+  const svg = useRef<SVGSVGElement>(null);
+  const [width, setWidth] = useState(W0);
+
+  // `shown` — 급여가 하나도 없으면 그래프 대신 안내문이 나와 잴 svg 가 없다. 나중에 생기면 그때 다시 건다
+  useBeforePaint(() => {
+    if (!shown) return;
+    const measure = () => {
+      const w = Math.round(svg.current?.getBoundingClientRect().width ?? 0);
+      // 0 은 '아직 화면에 없다'(숨은 탭 등) — 그 값으로 그리면 그림이 통째로 사라진다
+      if (w > 0) setWidth(w);
+    };
+    measure();
+    if (!box.current || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(box.current);
+    return () => ro.disconnect();
+  }, [shown]);
+
+  return { box, svg, width };
+}
 
 /**
  * 월별 급여 추이 — 꺾은선.
@@ -50,6 +93,7 @@ export default function PayrollTrendChart({ records }: { records: TrendRecord[] 
   const trend = useMemo(() => buildPayrollTrend(records, mode, only), [records, mode, only]);
 
   const { months, series } = trend;
+  const { box, svg, width: W } = useChartWidth(months.length > 0);
   const inner = { w: W - PAD.left - PAD.right, h: H - PAD.top - PAD.bottom };
 
   // **변동축** — 보이는 계열의 최솟값~최댓값을 축의 아래끝~위끝으로 잡는다(niceRange).
@@ -71,6 +115,8 @@ export default function PayrollTrendChart({ records }: { records: TrendRecord[] 
     () => chartPoints(months.map(() => 0), 1, inner.w, inner.h).map((p) => p.x),
     [months, inner.w, inner.h]
   );
+  // 폭이 화면을 따라가므로 달이 많고 좁으면 달 이름끼리 닿는다 — 그때만 몇 달에 하나씩 적는다
+  const stride = labelStride(months.length, inner.w);
 
   if (!months.length)
     return (
@@ -124,8 +170,9 @@ export default function PayrollTrendChart({ records }: { records: TrendRecord[] 
         )}
       </div>
 
-      <div className="overflow-x-auto">
+      <div ref={box} className="overflow-x-auto">
         <svg
+          ref={svg}
           viewBox={`0 0 ${W} ${H}`}
           className="w-full min-w-[32rem]"
           style={{ height: H }}
@@ -191,16 +238,18 @@ export default function PayrollTrendChart({ records }: { records: TrendRecord[] 
             {/* 달 이름 + 마우스를 받는 넓은 띠 (점만 노리면 짚기 어렵다) */}
             {months.map((m, i) => (
               <g key={m.ym}>
-                <text
-                  x={xs[i]}
-                  y={inner.h + 16}
-                  textAnchor="middle"
-                  fontSize={10}
-                  fill={hover === i ? "#334155" : "#94a3b8"}
-                  fontWeight={hover === i ? 700 : 400}
-                >
-                  {m.label}
-                </text>
+                {labelShown(i, months.length, stride, hover) && (
+                  <text
+                    x={xs[i]}
+                    y={inner.h + 16}
+                    textAnchor="middle"
+                    fontSize={10}
+                    fill={hover === i ? "#334155" : "#94a3b8"}
+                    fontWeight={hover === i ? 700 : 400}
+                  >
+                    {m.label}
+                  </text>
+                )}
                 <rect
                   x={xs[i] - (months.length > 1 ? inner.w / (months.length - 1) / 2 : inner.w / 2)}
                   y={0}
