@@ -559,6 +559,7 @@ export default function PayrollClient({ today }: { today: string }) {
         name: r.employee.name,
         email: payslipEmailOf(r.employee),
         status: r.status,
+        splitIncome: !!recordSplit(r).biz,
       })),
     [recs]
   );

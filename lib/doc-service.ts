@@ -1,23 +1,17 @@
 import { prisma } from "./db";
-import { htmlToPdf, htmlPagesToPdf, docGroupsToPdf, type PdfOptions } from "./pdf";
+import { htmlToPdf, htmlPagesToPdf, htmlDocumentsToPdfs, mergePdfs, docGroupsToPdf, type PdfOptions } from "./pdf";
+import { buildPayslipDocumentGroups,payslipRecordHash,payslipSourceHash } from './payslip-documents';
 import { newHirePackageGroups, contractGroups, confirmBusinessIncomeHtml } from "./documents";
 import {
-  payslipHtml,
-  bizIncomeSlipHtml,
-  rosterDetailHtml,
-  overtimeDetailHtml,
   certEmploymentHtml,
   certCareerHtml,
   certReleaseHtml,
-  wageCapOf,
-  ratioNonTaxInsideOf,
   type DocPayroll,
 } from "./documents-pay";
 import { getCompany, empToDoc, contractToDoc } from "./repo";
 import { docPolicyFor, documentBlockReason } from "./departments";
 import { PROBATION_MONTHS } from "./probation";
-import { bizPayerMissingMessage } from "./ratio-employee";
-import { MAKEUP_CATEGORY_LABEL, isContractorContract } from "./constants";
+import { isContractorContract } from "./constants";
 import { incentiveRosterFor, rosterToStudents } from "./payroll-service";
 import { employeesWithMonthTerms, displayContract, withContractTerms } from "./contracts";
 import {
@@ -164,8 +158,7 @@ export async function genContract(contractId: number) {
   return { pdf, filename: `근로계약서_${ct.employee.name}.pdf` };
 }
 
-/** 급여명세서 */
-export async function genPayslip(payrollId: number) {
+async function payslipContent(payrollId: number) {
   const pr = await prisma.payrollRecord.findUnique({
     where: { id: payrollId },
     include: { employee: true },
@@ -182,70 +175,21 @@ export async function genPayslip(payrollId: number) {
   );
   const payroll: DocPayroll = { ...(pr as any), parkingFee: (monthEmp as any).parkingFee ?? 0, leaveCarryover };
   const employee = empToDoc(monthEmp);
-  // 비율제 근로자의 근로소득 상한 초과분 — 별도 사업장이 지급하는 사업소득이라 그 사업장 이름으로 된
-  // 「사업소득 지급명세서」를 함께 낸다. 지급처 정보가 없으면 만들지 않는다 — 이 회사 이름으로 사업소득을
-  // 적어 내면 한 사업장이 근로·사업소득을 함께 처리한 문서가 된다(세무대리인이 갈라 달라고 한 그것).
-  const bizSlip = (pr.bizIncomeP ?? 0) > 0;
-  if (bizSlip && !company.bizPayer) throw new Error(bizPayerMissingMessage(company.bizPayerMissing));
-  const pages = [payslipHtml({ employee, payroll, company, bizPayer: company.bizPayer })];
-  if (bizSlip && company.bizPayer)
-    pages.push(bizIncomeSlipHtml({ employee, payroll, payer: company.bizPayer, company }));
+  const roster=monthEmp.payScheme==='INCENTIVE' || monthEmp.payScheme==='RATIO'
+    ? await incentiveRosterFor(pr.employeeId,pr.year,pr.month):[];
+  const students=rosterToStudents(roster || []);
+  const groups=buildPayslipDocumentGroups({employee,payroll:{...payroll,classRevenue:pr.classRevenue},company,terms:monthEmp,students});
+  const recordHash=payslipRecordHash(pr as any);
+  const sourceHash=payslipSourceHash({recordHash,employee,company,students,
+    terms:{payScheme:monthEmp.payScheme,ratioPercent:monthEmp.ratioPercent,incRevenuePercent:monthEmp.incRevenuePercent,
+      incThreshold:monthEmp.incThreshold,incPerStudent:monthEmp.incPerStudent},leaveCarryover});
+  return {pr,groups,recordHash,sourceHash};
+}
 
-  // 월급+인센티브·완전비율제: 그 달 학생 명단이 있으면 산정 내역서를 뒤에 붙인다.
-  //  · 명단에 매출 열이 있으면 「사업소득/인센티브 산정 내역서」(매출 × 배분율)
-  //  · 없으면 「인센티브 산정 내역서」(가중 인원 − 기준 인원)
-  // 명단이 없는 달은 **첨부 없이 명세서만** 나간다 — 자동산정을 안 쓰고 금액을 직접 넣는
-  // 달에는 붙일 근거가 없다. 그런 달에 내역서를 붙이려면 관리시트를 올리면 된다.
-  if (monthEmp.payScheme === "INCENTIVE" || monthEmp.payScheme === "RATIO") {
-    const roster = await incentiveRosterFor(pr.employeeId, pr.year, pr.month);
-    if (roster?.length) {
-      const isRatio = monthEmp.payScheme === "RATIO";
-      const ratioWorker = isRatio && (monthEmp as any).ratioEmployee === true;
-      const detail = rosterDetailHtml({
-        employee,
-        company,
-        year: pr.year,
-        month: pr.month,
-        students: rosterToStudents(roster),
-        // 위탁 비율제는 사업소득, 비율제 근로계약은 비율급(임금) 산정 내역이다
-        kind: isRatio ? (ratioWorker ? "WAGE" : "BUSINESS") : "INCENTIVE",
-        // 그 달 실제로 가른 기준(급여 기록)을 우선한다 — 보상금까지 합쳐 상한을 잰 달은 명단만으로 다시 못 짓는다
-        wageCap: ratioWorker ? wageCapOf(pr)?.cap ?? (monthEmp as any).ratioWageCap ?? null : null,
-        bizIncome: ratioWorker ? pr.bizIncomeP ?? 0 : null,
-        wageCapWithNonCompete: ratioWorker ? wageCapOf(pr)?.withNonCompete ?? false : false,
-        // 식대·차량유지비(비과세)가 비율급 안에 든 달 — 명세서의 '비율급' 줄이 그만큼 적은 이유를 내역서가 밝힌다
-        nonTaxInside: ratioWorker ? ratioNonTaxInsideOf(pr) : null,
-        // 배분율은 계약이 진실이다 — 명단에 적힌 율은 대조용으로만 넘긴다
-        percent: isRatio ? monthEmp.ratioPercent : monthEmp.incRevenuePercent,
-        sheetPercent: roster.find((r) => r.sharePercent != null)?.sharePercent ?? null,
-        threshold: monthEmp.incThreshold ?? 0,
-        perStudent: monthEmp.incPerStudent ?? 0,
-        // 완전비율제는 기본급이 곧 사업소득이라 '월급여' 로 겹쳐 적지 않는다
-        monthlyPay: isRatio ? null : pr.baseP,
-        retention: pr.retentionD,
-      });
-      if (detail) pages.push(detail);
-    }
-  }
-  // 보강 오버타임이 잡힌 달이면 '보강 오버타임 산정 내역서' 를 첨부
-  try {
-    const bd = pr.breakdown ? JSON.parse(pr.breakdown) : null;
-    if (bd?.overtime?.lines?.length) {
-      pages.push(
-        overtimeDetailHtml({
-          employee,
-          company,
-          year: pr.year,
-          month: pr.month,
-          hourlyWage: pr.hourlyWage,
-          lines: bd.overtime.lines,
-          excluded: bd.overtime.excluded ?? [],
-          categoryLabel: MAKEUP_CATEGORY_LABEL,
-        })
-      );
-    }
-  } catch {}
-
+/** 화면 다운로드용: 발급 문서를 한 PDF로 묶는다. */
+export async function genPayslip(payrollId:number) {
+  const {pr,groups}=await payslipContent(payrollId);
+  const pages=groups.flatMap(g=>g.documents.map(d=>d.html));
   const pdf = pages.length > 1 ? await htmlPagesToPdf(pages) : await htmlToPdf(pages[0]);
   const path = await save(pdf, `급여명세서_${pr.employee.name}_${pr.year}-${pr.month}.pdf`);
   await record(pr.employeeId, "PAYSLIP", `급여명세서 ${pr.year}.${pr.month} - ${pr.employee.name}`, path, {
@@ -253,6 +197,23 @@ export async function genPayslip(payrollId: number) {
   });
   await prisma.payrollRecord.update({ where: { id: payrollId }, data: { pdfPath: path } });
   return { pdf, filename: `급여명세서_${pr.employee.name}_${pr.year}-${pr.month}.pdf` };
+}
+
+/** 이메일용: 근로·사업소득을 분리하고 각 산정 내역서를 별도 파일로 첨부한다. */
+export async function genPayslipEmails(payrollId:number) {
+  const {pr,groups,recordHash,sourceHash}=await payslipContent(payrollId);
+  // 일반 명세서는 기존처럼 첨부 한 파일을 유지한다.
+  const renderBodies=groups.flatMap(g=>g.kind==='STANDARD'?[g.documents.map(d=>d.html)]:g.documents.map(d=>[d.html]));
+  const pdfs=await htmlDocumentsToPdfs(renderBodies);
+  let index=0;
+  const output=groups.map(g=>({...g,documents:undefined,attachments:g.kind==='STANDARD'
+    ? [{filename:`${pr.incomeType==='FREELANCE'?'사업소득지급명세서':'급여명세서'}_${pr.employee.name}_${pr.year}-${pr.month}.pdf`,content:pdfs[index++]}]
+    : g.documents.map(d=>({filename:`${d.label}_${pr.employee.name}_${pr.year}-${pr.month}.pdf`,content:pdfs[index++]}))}));
+  // 발송용 파일을 나누어도 기존 문서 발급 이력과 로컬 보관본은 유지한다.
+  const path=await save(await mergePdfs(pdfs),`급여명세서_${pr.employee.name}_${pr.year}-${pr.month}.pdf`);
+  await record(pr.employeeId,'PAYSLIP',`급여명세서 ${pr.year}.${pr.month} - ${pr.employee.name}`,path,{payrollId,mailKinds:groups.map(g=>g.kind)});
+  await prisma.payrollRecord.update({where:{id:payrollId},data:{pdfPath:path}});
+  return {groups:output,recordHash,sourceHash};
 }
 
 /** 증명서 (재직/경력/해촉) */

@@ -339,6 +339,15 @@ export async function htmlPagesToPdf(bodies: string[], opts: PdfOptions = {}): P
   return renderPdf(joinBodies(bodies), opts);
 }
 
+/** 이메일 첨부를 별도 PDF로 만들되 브라우저는 한 번만 기동한다. */
+export async function htmlDocumentsToPdfs(sets:string[][],opts:PdfOptions={}):Promise<Buffer[]> {
+  return withBrowser(async browser=>{
+    const pdfs:Buffer[]=[];
+    for(const bodies of sets) pdfs.push(await renderDoc(browser,joinBodies(bodies),opts));
+    return pdfs;
+  });
+}
+
 function joinBodies(bodies: string[]): string {
   return bodies
     .map(

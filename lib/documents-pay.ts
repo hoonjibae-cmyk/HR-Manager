@@ -701,7 +701,7 @@ export function payslipHtml(args: {
       const capName = wc.withNonCompete && ncp > 0 ? "근로계약서 제4조의 상한" : "근로소득 상한";
       return `<div class="small">· ${basis} ${capName} <b>${won(wc.cap)}원</b>을 넘는 <b>${won(bizPart)}원</b>은${
         wc.withNonCompete && ncp > 0 ? " 비율급에서 빼어" : ""
-      } 이 명세서의 임금이 아니며, 별도 사업장${payerTxt}이 사업소득으로 지급합니다 — 함께 첨부한 「사업소득 지급명세서」를 보세요.</div>`;
+      } 이 명세서의 임금이 아니며, 별도 사업장${payerTxt}이 사업소득으로 지급합니다. 별도로 발급되는 「사업소득 지급명세서」에서 확인할 수 있습니다.</div>`;
     })()}
     <div class="small">· 추가근로수당(연장) = 연장근로시간 × 통상시급 <span class="muted">(주 40시간 이내 — 가산 없음)</span> &nbsp; · 연장근로수당(법정초과) = 1일 8시간·주 40시간 초과시간 × 통상시급 × 1.5</div>
     ${
@@ -796,6 +796,8 @@ export function bizIncomeSlipHtml(args: {
   /** 근로계약을 맺은 회사 — 무엇의 초과분인지 적는 데만 쓴다 */
   company: DocCompany;
   payDate?: Date;
+  /** 지급처 단독 명세서: 다른 사업장의 회사 정보·근로계약 문구를 싣지 않는다. */
+  standalone?: boolean;
 }): string {
   const { employee: e, payroll: p, payer } = args;
   const split = recordSplit(p);
@@ -812,9 +814,9 @@ export function bizIncomeSlipHtml(args: {
   <p style="text-align:center" class="muted">${p.year}년 ${p.month}월분</p>
   <table class="kv">
     <tr><th>성명</th><td>${esc(e.name)}</td><th>지급자</th><td>${esc(payer.name)}</td></tr>
-    <tr><th>지급 내용</th><td colspan="3">용역위탁계약에 따른 용역수수료 — ${basisTxt} 중 월 ${won(cap)}원을 넘는 부분${
+    <tr><th>지급 내용</th><td colspan="3">${args.standalone ? '용역위탁계약에 따른 해당 월 사업소득' : `용역위탁계약에 따른 용역수수료 — ${basisTxt} 중 월 ${won(cap)}원을 넘는 부분${
       withNc ? "(비율급에서 지급)" : ""
-    }</td></tr>
+    }`}</td></tr>
   </table>
   <table class="pay">
     <thead><tr><th colspan="2">지 급</th><th colspan="2">공 제</th></tr>
@@ -827,9 +829,9 @@ export function bizIncomeSlipHtml(args: {
     </tbody>
   </table>
   <div class="clause" style="margin-top:10px">
-    <div class="small">· 이 금액은 ${esc(josa(args.company.name, "과", "와"))}의 근로계약(제4조)에서 ${
+    ${args.standalone ? `<div class="small">· ${esc(josa(payer.name, '은', '는'))} 용역위탁계약에 따라 위 사업소득을 지급합니다. 지급대상액의 계산 근거는 별첨 비율급 산정 내역서에서 확인할 수 있습니다.</div>` : `<div class="small">· 이 금액은 ${esc(josa(args.company.name, "과", "와"))}의 근로계약(제4조)에서 ${
       withNc ? "정한 상한" : "근로소득 상한"
-    }(월 ${won(cap)}원${withNc ? " — 비율급과 경업금지 보상금의 합계 기준" : ""})을 넘는 비율급으로, ${esc(e.name)}님과 ${esc(payer.name)} 사이의 용역위탁계약(제3조)에 따라 ${esc(josa(payer.name, "이", "가"))} 지급합니다. 근로소득이 아니므로 4대보험료·근로소득세를 공제하지 않습니다.</div>
+    }(월 ${won(cap)}원${withNc ? " — 비율급과 경업금지 보상금의 합계 기준" : ""})을 넘는 비율급으로, ${esc(e.name)}님과 ${esc(payer.name)} 사이의 용역위탁계약(제3조)에 따라 ${esc(josa(payer.name, "이", "가"))} 지급합니다. 근로소득이 아니므로 4대보험료·근로소득세를 공제하지 않습니다.</div>`}
     <div class="small">· 사업소득 원천징수: 지급액의 3.3%(소득세 3% + 지방소득세 0.3%) — 「소득세법」 제127조. 다른 소득과 합산하여 다음 해 5월 종합소득세 신고 대상이 될 수 있습니다.</div>
   </div>`;
 }
@@ -1087,12 +1089,16 @@ export function revenueDetailHtml(args: {
   retention?: number | null; // 퇴직유보금
   /** 명단에 적혀 있던 배분율 — 계약과 다르면 경고를 적는다 */
   sheetPercent?: number | null;
+  /** 별도 지급처의 단독 비율급 내역서. 확정 산정값과 지급대상 제외액을 명시한다. */
+  businessSettlement?: { revenue:number; ratioAmount:number; additionalAmount:number; additionalPercent:number|null; excluded:number; payable:number };
 }): string {
   const { employee: e, company: c } = args;
-  const s = summarizeRevenueShare(args.students, { percent: args.percent });
+  const calculated = summarizeRevenueShare(args.students, { percent: args.percent });
+  const bs=args.businessSettlement;
+  const s = bs ? {...calculated,revenue:bs.revenue,amount:bs.ratioAmount} : calculated;
   const isBiz = args.kind === "BUSINESS";
   const isWage = args.kind === "WAGE";
-  const label = isBiz ? "사업소득" : isWage ? "비율급" : "인센티브";
+  const label = bs ? "비율급" : isBiz ? "사업소득" : isWage ? "비율급" : "인센티브";
   // 근로소득 상한을 넘은 몫 — 이 회사의 임금이 아니라 별도 사업장의 사업소득이다. 급여 기록에 실제로 가른
   // 금액이 있으면 그대로 쓴다(보상금까지 합쳐 상한을 잰 달은 명단만으로는 다시 지을 수 없다)
   const overCap = !isWage
@@ -1146,12 +1152,16 @@ export function revenueDetailHtml(args: {
   <table class="kv">
     <tr><th>학생 인원</th><td>총 ${s.totalCount}명 <span class="muted">(수업 있음 ${s.activeCount}명 · 없음 ${s.zeroCount}명)</span></td><th>배분율</th><td><b>${pctTxt(s.percent)}</b></td></tr>
     <tr><th>① 수강료 매출 합계</th><td><b>${wonUnit(s.revenue)}</b></td><th>② ${esc(label)}</th><td><b>${wonUnit(s.amount)}</b> <span class="muted">(① × ${pctTxt(s.percent)})</span></td></tr>
+    ${bs ? `${bs.additionalAmount ? `<tr><th>③ 계약 기준 추가 산정액</th><td colspan="3">${wonUnit(bs.additionalAmount)}${bs.additionalPercent ? ` <span class="muted">(① × ${pctTxt(bs.additionalPercent)})</span>` : ''}</td></tr>` : ''}
+      <tr><th>타 사업장 지급대상 제외액</th><td colspan="3">${wonUnit(bs.excluded)}</td></tr>
+      ${bs.payable !== s.amount+bs.additionalAmount-bs.excluded ? `<tr><th>확정 산정 조정액</th><td colspan="3">${wonUnit(bs.payable-(s.amount+bs.additionalAmount-bs.excluded))}</td></tr>` : ''}
+      <tr><th>사업소득 지급대상액</th><td colspan="3"><b>${wonUnit(bs.payable)}</b> <span class="muted">(비율급 + 추가 산정액 - 타 사업장 지급대상 제외액${bs.payable !== s.amount+bs.additionalAmount-bs.excluded ? ' + 확정 산정 조정액' : ''})</span></td></tr>` : ''}
     ${
-      args.retention
+      !bs && args.retention
         ? `<tr><th>퇴직유보금</th><td>${wonUnit(args.retention)} <span class="muted">(${esc(label)} × 1/12, 별도통장)</span></td><th>${esc(label)} 지급액</th><td><b>${wonUnit(payable)}</b></td></tr>`
         : ""
     }
-    ${args.monthlyPay ? `<tr><th>월급여(기본급)</th><td>${wonUnit(args.monthlyPay)}</td><th>급여 + ${esc(label)}</th><td><b>${wonUnit(args.monthlyPay + s.amount)}</b></td></tr>` : ""}
+    ${!bs && args.monthlyPay ? `<tr><th>월급여(기본급)</th><td>${wonUnit(args.monthlyPay)}</td><th>급여 + ${esc(label)}</th><td><b>${wonUnit(args.monthlyPay + s.amount)}</b></td></tr>` : ""}
   </table>
 
   <div class="roster-grid">
@@ -1163,7 +1173,11 @@ export function revenueDetailHtml(args: {
     <div class="small">· 산정식: <b>${esc(label)} = Σ 수강료 매출 × ${pctTxt(s.percent)}</b></div>
     <div class="small">· 월 중간에 입학·전출·퇴원한 학생은 <b>실제 수업 회차에 비례한 수강료</b>가 ① 에 잡혀 있습니다 (그 달 수업이 없으면 0원).</div>
     ${
-      isBiz
+      bs
+        ? `<div class="small">· 본 내역서는 ${esc(c.name)}의 사업소득 지급명세서에 기재한 <b>지급대상액 ${wonUnit(bs.payable)}</b>의 산정 근거입니다.</div>
+          <div class="small">· 산정 기준액 중 <b>${wonUnit(bs.excluded)}</b>은 타 사업장의 근로소득에 포함되는 금액으로, <b>당초부터 ${esc(c.name)}의 사업소득 지급대상에 포함되지 않습니다.</b> 본 지급처가 지급할 사업소득에서 사후 공제하는 금액이 아닙니다.</div>
+          ${!args.students.length ? '<div class="small">· 이 달은 학생별 산정 명단 없이 확정된 월 매출 합계 기준으로 표시합니다.</div>' : calculated.revenue!==bs.revenue ? `<div class="small">· 현재 명단 매출 합계 ${wonUnit(calculated.revenue)}와 확정 산정 기준 매출 ${wonUnit(bs.revenue)}가 다릅니다. 지급대상액은 확정 산정 기록을 사용합니다.</div>` : ''}`
+        : isBiz
         ? `<div class="small">· 본 내역서는 사업소득 지급명세서의 <b>지급총액</b> 산출 근거로 첨부됩니다. 위탁계약이므로 주휴·연차·퇴직금·4대보험은 적용되지 않습니다.</div>`
         : isWage
         ? `<div class="small">· 본 내역서는 임금명세서의 <b>비율급</b>(근로계약서 제4조) 산출 근거로 첨부됩니다.${

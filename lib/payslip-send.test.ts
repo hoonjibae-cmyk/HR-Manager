@@ -80,6 +80,14 @@ describe("확인창 문안", () => {
     expect(t).toContain("2026년 8월");
   });
 
+  it("근로·사업소득 동시 지급 대상은 같은 주소로 두 통 발송함을 알린다", () => {
+    const t = sendConfirmText(planPayslipSend([c({name:"분리 대상",splitIncome:true}),c({name:"일반 대상"})]),2026,11,opts)!;
+    expect(t).toContain("고른 2명");
+    expect(t).toContain("근로·사업소득 분리 발송 1명");
+    expect(t).toContain("각자의 위 수신주소");
+    expect(t).toContain("메일을 두 통");
+  });
+
   it("메일 없는 사람 · 이미 보낸 사람을 함께 알린다", () => {
     const plan = planPayslipSend([c({ name: "정상" }), c({ name: "무메일", email: null }), c({ name: "기발송", status: "SENT" })]);
     const t = sendConfirmText(plan, 2026, 8, opts)!;

@@ -31,6 +31,8 @@ export interface SendCandidate {
   email: string | null;
   /** PayrollRecord.status */
   status: string;
+  /** 동일 수신주소에 근로·사업소득 명세서를 두 통으로 구분해 보낸다. */
+  splitIncome?: boolean;
 }
 
 export interface SendPlan {
@@ -94,6 +96,11 @@ export function sendConfirmText(
     : `${year}년 ${month}월 급여명세서를 ${plan.targets.length}명에게 발송합니다.`;
 
   const parts = [head, "", "받는 사람", nameList(plan.targets, true)];
+
+  const split = plan.targets.filter(r => r.splitIncome);
+  if (split.length)
+    parts.push("", `근로·사업소득 분리 발송 ${split.length}명`, nameList(split),
+      "  → 각자의 위 수신주소로 근로소득용·사업소득용 메일을 두 통 나누어 보냅니다.");
 
   if (plan.noEmail.length)
     parts.push(

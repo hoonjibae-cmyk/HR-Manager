@@ -815,8 +815,14 @@ model EmailLog {
   payrollId Int?
   sentAt    DateTime?
   createdAt DateTime  @default(now())
+  /// 지급 구분·정정 차수별 발송 결과. 부분 성공 시 성공한 메일을 중복 전송하지 않는다.
+  kind String @default("STANDARD")
+  revision Int @default(0)
+  sourceHash String?
+  messageId String?
 
   @@index([payrollId])
+  @@index([payrollId, revision, kind])
 }
 
 /// 감사 로그 (승인/발송/발급 등 주요 이벤트)
