@@ -23,5 +23,10 @@ export async function GET(req: Request) {
     console.error("[payroll] 무급휴직 표시 조회 실패:", e?.message ?? e);
     return new Map();
   });
-  return NextResponse.json(recs.map((r) => ({ ...r, unpaid: flags.get(r.id) ?? null })));
+  const receipts = await prisma.studentCardIncentiveReview.findMany({
+    where: { year, month, employeeId: { in: recs.map(r => r.employeeId) } },
+    select: { employeeId: true, confirmedBy: true, confirmedAt: true, importedAt: true, calculatedAt: true, studentCount: true, units: true },
+  });
+  const reviews = new Map(receipts.map(r => [r.employeeId, r]));
+  return NextResponse.json(recs.map((r) => ({ ...r, unpaid: flags.get(r.id) ?? null, studentCardReview: reviews.get(r.employeeId) ?? null })));
 }

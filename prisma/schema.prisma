@@ -280,6 +280,7 @@ model Employee {
   contracts         Contract[]
   payrolls          PayrollRecord[]
   incentiveStudents IncentiveStudent[]
+  studentCardIncentiveReviews StudentCardIncentiveReview[]
   leaveGrants       LeaveGrant[]
   leaveTxns         LeaveTransaction[]
   leaveReqs         LeaveRequest[]
@@ -838,6 +839,27 @@ model AuditLog {
 }
 
 /// 인센티브 학생 명단 (월급+인센티브 강사, 강사·연월 단위 스냅샷)
+/// 학생카드에서 부원장이 확인한 월별 명단. 요청 ID·차수로 중복과 이전 자료 덮어쓰기를 막는다.
+model StudentCardIncentiveReview {
+  id Int @id @default(autoincrement())
+  employeeId Int
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  year Int
+  month Int
+  requestId String @unique
+  revision Int
+  sourceHash String
+  snapshot Json
+  confirmedBy String
+  confirmedAt DateTime
+  importedAt DateTime @default(now())
+  calculatedAt DateTime?
+  calculatingAt DateTime?
+  studentCount Int
+  units Float
+  @@unique([employeeId, year, month])
+}
+
 model IncentiveStudent {
   id         Int      @id @default(autoincrement())
   employeeId Int

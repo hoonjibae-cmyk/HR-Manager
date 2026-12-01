@@ -26,6 +26,8 @@ const dedicatedAuth = new Set([
   // 휴일 표 — 학생 카드가 x-api-key 로 받아 간다 (명부 창구와 같은 열쇠)
   "app/api/directory/holidays/route.ts",
   "app/api/directory/teachers/route.ts",
+  // 학생카드 명부 전용 키를 양쪽 메서드에서 검사하는 서버 간 확인 자료 수신 창구.
+  "app/api/integrations/student-card/incentive/route.ts",
   "app/api/portal/self-service/route.ts",
   "app/api/portal/self-service/certificate/route.ts",
   "app/api/portal/monthly-operations/notify/route.ts",

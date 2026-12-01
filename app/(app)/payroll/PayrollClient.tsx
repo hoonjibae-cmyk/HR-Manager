@@ -61,6 +61,7 @@ interface Rec {
   studentCount: number | null;
   studentUnits: number | null;
   incentiveManual: number;
+  studentCardReview?: { confirmedBy: string; confirmedAt: string; importedAt: string; calculatedAt: string | null; studentCount: number; units: number } | null;
   classRevenue: number | null;
   bonus: number;
   unusedLeaveDays: number;
@@ -1232,6 +1233,11 @@ export default function PayrollClient({ today }: { today: string }) {
                     <div className="text-xs text-slate-400 whitespace-nowrap">
                       {r.employee.department} {r.employee.position}
                     </div>
+                    {r.studentCardReview && (
+                      <div className="text-[10px] text-emerald-700 mt-1" title={`${r.studentCardReview.confirmedBy} 확인 · ${new Date(r.studentCardReview.confirmedAt).toLocaleString("ko-KR", { timeZone: "Asia/Seoul" })} · ${r.studentCardReview.studentCount}명 / 환산 ${r.studentCardReview.units}명`}>
+                        학생카드 확인 자료 수신 · {r.studentCardReview.calculatedAt ? "산정 반영" : "산정 대기"}
+                      </div>
+                    )}
                     {r.prorationRatio < 1 && (r.payScheme === "MONTHLY" || r.payScheme === "INCENTIVE") && (
                       <div className="text-[10px] text-amber-600 mt-0.5">일할 {(r.prorationRatio * 100).toFixed(0)}%</div>
                     )}

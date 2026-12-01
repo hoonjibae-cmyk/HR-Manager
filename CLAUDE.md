@@ -2663,6 +2663,10 @@ Next.js 14 (App Router) + TypeScript + Prisma(PostgreSQL/Supabase) HR 관리 웹
   되돌리려면 직원별 연차 내역에서 그 줄을 ✕ 로 지운다. 급여를 아직 산정하지 않은 달은
   시트가 비어 아무도 안 뜬다 — 창이 그렇게 적는다.
 - **인센티브 산정 변경** → `lib/incentive.ts`(재원계수·엑셀 명단 파서, 테스트 있음) + `/api/payroll/incentive`.
+  - **학생카드 부원장 확인 연동(v1.70.0)** → `/api/integrations/student-card/incentive`,
+    `lib/student-card-incentive*.ts`. 해당 월 지배 계약의 담당 학생 수 인센티브만 받는다.
+    `StudentCardIncentiveReview`의 요청 ID·차수로 중복/이전 자료 덮어쓰기를 막고, 명단 저장 후 해당 직원만 재산정한다.
+    학생카드 명부 전용 키로 인증하며 명세서 발송은 하지 않는다. 자세히는 `docs/student-card-incentive.md`.
   월중 입학·전출·퇴원 학생은 정수 1이 아니라 **회차 비례**(재원계수 = 회차÷8, 상한 1)로 계산.
   인센티브 = (Σ재원계수 − 기준인원) × 기준금액. 1회당 단가 = 기준금액÷8(만근 8회).
   명세서에 「인센티브 산정 내역서」가 첨부문서로 자동 첨부(`incentiveDetailHtml`).
