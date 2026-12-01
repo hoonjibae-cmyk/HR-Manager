@@ -6,6 +6,7 @@ import {
   CHECK_ITEMS,
   ATTESTATIONS,
   assignmentState,
+  nothingToChoose,
   bannedPhrasesIn,
   blockingProblems,
   changeSummary,
@@ -364,6 +365,49 @@ describe("현황 상태 — 미응답을 제출로 보지 않는다", () => {
     expect(remindable("SUBMITTED")).toBe(false);
     expect(remindable("RECONFIRM")).toBe(false);
     expect(remindable("NOT_SENT")).toBe(true); // 발송 실패분은 다시 보낸다(슬랙 연동이 있을 때만)
+  });
+
+  // 그날 휴가를 **이 공고가 아닌 경로**(일반 휴가신청·관리자 직접 반영·다른 공고)로 이미 낸 사람은 이 공고에서
+  // 고를 것이 없다. 그런데 현황은 그 사람을 「임시저장」·「미열람」으로 남겨 '신청을 마쳤는데 왜 미제출이냐' 가 됐다
+  it("고를 날짜가 하나도 없으면 '선택할 날짜 없음' — 미열람·임시저장으로 남기지 않는다", () => {
+    const none = { ...base, nothingToChoose: true };
+    expect(assignmentState(none)).toBe("NO_DATES");
+    expect(assignmentState({ ...none, firstOpenedAt: new Date(), draftSavedAt: new Date() })).toBe("NO_DATES"); // 옛 임시저장이 남아 있어도
+    expect(assignmentState({ ...none, slackLinked: false })).toBe("NO_DATES"); // 받을 응답이 없으니 '배포 안 됨' 도 아니다
+    // 이미 제출한 사람은 제출이 진실이다 — 제출 뒤에 날짜가 막혀도 제출 기록은 그대로다
+    expect(assignmentState({ ...none, hasSubmission: true })).toBe("SUBMITTED");
+    expect(assignmentState({ ...none, hasSubmission: true, needsReconfirm: true })).toBe("RECONFIRM");
+    expect(assignmentState({ ...none, removed: true })).toBe("REMOVED");
+    // 안 넘기면 예전 판정 그대로다
+    expect(assignmentState({ ...base, firstOpenedAt: new Date(), draftSavedAt: new Date() })).toBe("DRAFT");
+  });
+  it("고를 날짜가 없는 사람에게는 확인 요청을 보내지 않는다 — 열어도 고를 칸이 없다", () => {
+    expect(remindable("NO_DATES")).toBe(false);
+  });
+});
+
+describe("nothingToChoose — 이 공고에서 고를 날짜가 남았는가 (직원 화면과 같은 판정)", () => {
+  const other = (date: string) => ({ date, requestId: 9, label: "연차 신청 (승인)", own: false });
+  it("그날 휴가가 다른 경로로 이미 잡혀 있으면 고를 것이 없다", () => {
+    const infos = ["2026-12-29"].map((d) => dateInfo(d, ctx({ existing: [other(d)] })));
+    expect(infos[0].status).toBe("EXISTING");
+    expect(nothingToChoose(infos)).toBe(true);
+  });
+  it("이 공고로 낸 신청(own)은 막지 않는다 — 고를 날짜로 남는다", () => {
+    const infos = ["2026-12-29"].map((d) => dateInfo(d, ctx({ existing: [{ ...other(d), own: true }] })));
+    expect(nothingToChoose(infos)).toBe(false);
+  });
+  it("날짜가 여럿이면 하나라도 고를 수 있으면 아직 응답할 것이 있다", () => {
+    const infos = ["2026-12-29", "2026-12-30"].map((d) => dateInfo(d, ctx({ existing: [other("2026-12-29")] })));
+    expect(nothingToChoose(infos)).toBe(false);
+  });
+  it("근무일이 아니거나 운영조건 미확인·연차기간 밖이어도 고를 것이 없다", () => {
+    expect(nothingToChoose([dateInfo("2027-01-02", ctx())])).toBe(true); // 토요일 — 근무표상 근무일 아님
+    expect(nothingToChoose([dateInfo("2026-12-28", ctx({ unconfirmed: new Set(["1:*"]) }))])).toBe(true);
+    expect(nothingToChoose([dateInfo("2026-12-28", ctx({ periodLastDay: "2026-12-14" }))])).toBe(true); // 연차 선택이 막힌 날
+  });
+  it("판정할 날짜가 없으면(직원 정보를 못 읽음 등) '없음' 으로 단정하지 않는다", () => {
+    expect(nothingToChoose([])).toBe(false);
   });
 });
 

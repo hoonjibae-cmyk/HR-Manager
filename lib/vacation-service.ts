@@ -37,6 +37,7 @@ import {
   isSelectable,
   kstLabel,
   leaveDates,
+  nothingToChoose,
   overdraftNoticeFor,
   parseContent,
   publishProblems,
@@ -196,7 +197,7 @@ async function existingFor(
     for (const d of dates) {
       if (d < s || d > e) continue;
       if (s !== e && !isBusinessDay(d, holidays)) continue;
-      push(r.employeeId, { date: d, requestId: r.id, label, own });
+      push(r.employeeId, { date: d, requestId: r.id, label, own, assignmentId: r.vacationAssignmentId ?? null });
     }
   }
   const txns = await client.leaveTransaction.findMany({
@@ -204,7 +205,7 @@ async function existingFor(
   });
   for (const t of txns) {
     const d = ymdOf(t.date);
-    if (want.has(d)) push(t.employeeId, { date: d, requestId: null, label: "연차 사용 반영(관리자 직접 반영)", own: false });
+    if (want.has(d)) push(t.employeeId, { date: d, requestId: null, label: "연차 사용 반영(관리자 직접 반영)", own: false, assignmentId: null });
   }
   const offs = await client.dayOff.findMany({ where: { employeeId: { in: employeeIds }, date: { gte: lo, lte: hi } } });
   for (const o of offs) {
@@ -248,6 +249,71 @@ async function allEmployeesForTargets(): Promise<(TargetEmployee & { schedule: s
 
 function periodLastDay(summary: any): string | null {
   return summary?.period?.end ? ymdOf(summary.period.end) : null;
+}
+
+/**
+ * 한 직원의 날짜별 판정 — 직원이 여는 화면(`employeeView`)·현황·확인 요청이 **같은 이 함수**를 거친다.
+ * 따로 두면 직원 화면은 '선택 대상 아님' 인데 현황은 그 사람을 미응답자로 세는 식으로 갈라진다.
+ */
+function infosOf(
+  emp: any,
+  content: NoticeContent,
+  m: { holidays: Map<string, string>; dayOffs: Set<string>; existing: ExistingLeave[]; summary: any }
+): DateInfo[] {
+  const cond = emp.department ? content.conditions[emp.department] ?? null : null;
+  const unconfirmed = new Set(content.unconfirmed);
+  return content.dates.map((date) =>
+    dateInfo(date, {
+      employee: emp,
+      schedule: parseSchedule(emp.schedule),
+      holidays: m.holidays,
+      dayOffs: m.dayOffs,
+      existing: m.existing,
+      unconfirmed,
+      conditionReady: conditionMissing(cond).length === 0,
+      periodLastDay: periodLastDay(m.summary),
+    })
+  );
+}
+
+/**
+ * 배정 여럿의 날짜별 판정을 한꺼번에 — 현황과 확인 요청이 '이 사람에게 고를 날짜가 남았는가' 를 묻는다.
+ *
+ * **그날 휴가를 이 공고가 아닌 경로로 낸 사람**(일반 휴가신청·관리자 직접 반영·다른 공고)은 직원 화면에서
+ * 「선택 대상 아님 — 기존 연차 신청」으로 막히는데, 현황은 이 판정을 보지 않아 그 사람을 「임시저장」·「미열람」
+ * 으로 남겼다(신청을 마친 사람이 미제출로 보였다 — 실제로 겪었다).
+ * `own`(이 배정으로 낸 신청)은 배정마다 다시 가린다 — 다른 공고로 낸 신청은 own 이 아니다.
+ * 직원 정보가 없는 배정(입사 취소로 지워진 사람)은 판정하지 않는다.
+ */
+async function infosForAssignments(
+  assignments: { id: number; employee: any | null }[],
+  content: NoticeContent
+): Promise<Map<number, DateInfo[]>> {
+  const out = new Map<number, DateInfo[]>();
+  const withEmp = assignments.filter((a) => a.employee);
+  if (!withEmp.length || !content.dates.length) return out;
+  const holidays = await holidaysMap();
+  const { byEmp, dayOffs } = await existingFor(prisma, withEmp.map((a) => a.employee.id), content.dates, holidays);
+  for (const a of withEmp) {
+    const emp = a.employee;
+    try {
+      const { summary } = await leaveBalanceOf(emp);
+      out.set(
+        a.id,
+        infosOf(emp, content, {
+          holidays,
+          dayOffs: dayOffs.get(emp.id) ?? new Set(),
+          existing: (byEmp.get(emp.id) ?? []).map((x) => ({ ...x, own: x.assignmentId != null && x.assignmentId === a.id })),
+          summary,
+        })
+      );
+    } catch (e) {
+      // 한 사람의 판정이 실패했다고 현황 전체가 안 열리면 안 된다 — 그 사람만 판정 없이 둔다
+      // (판정이 없으면 '고를 날짜 없음' 으로 단정하지 않고 예전처럼 열람·임시저장 상태로 보인다)
+      console.error("방학 공고 날짜 판정 실패:", emp?.id, e);
+    }
+  }
+  return out;
 }
 
 /**
@@ -476,28 +542,36 @@ export async function remindNonResponders(noticeId: number, actor: Actor) {
   const notice = await prisma.vacationNotice.findUnique({ where: { id: noticeId } });
   if (!notice || !["PUBLISHED", "CLOSED"].includes(notice.status)) throw new Error("게시 중인 공고가 아닙니다.");
   const list = await prisma.vacationAssignment.findMany({ where: { noticeId, removed: false }, include: { employee: true } });
-  const targets = list.filter(
-    (a) =>
-      !!a.employee?.slackUserId &&
-      remindable(
-        assignmentState({
-          removed: a.removed,
-          slackLinked: reachable(a),
-          firstOpenedAt: a.firstOpenedAt,
-          draftSavedAt: a.draftSavedAt,
-          hasSubmission: a.activeSubmissionId != null,
-          needsReconfirm: a.needsReconfirm,
-        })
-      )
-  );
+  // 고를 날짜가 없는 사람(그날 휴가가 다른 경로로 이미 잡힘·근무일 아님 등)에게는 보내지 않는다 —
+  // 열어도 고를 칸이 없는데 '아직 응답하지 않았다' 는 안내만 받게 된다
+  const version = notice.currentVersionId ? await prisma.vacationNoticeVersion.findUnique({ where: { id: notice.currentVersionId } }) : null;
+  const infosBy = version ? await infosForAssignments(list, parseContent(version.content)) : new Map<number, DateInfo[]>();
+  const stateOf = (a: (typeof list)[number]) =>
+    assignmentState({
+      removed: a.removed,
+      slackLinked: reachable(a),
+      firstOpenedAt: a.firstOpenedAt,
+      draftSavedAt: a.draftSavedAt,
+      hasSubmission: a.activeSubmissionId != null,
+      needsReconfirm: a.needsReconfirm,
+      nothingToChoose: nothingToChoose(infosBy.get(a.id) ?? []),
+    });
+  const targets = list.filter((a) => !!a.employee?.slackUserId && remindable(stateOf(a)));
+  const noDates = list.filter((a) => stateOf(a) === "NO_DATES").length;
   // 처음 안내가 닿지 않았던 사람에게는 확인 요청이 아니라 처음 안내를 보낸다
   const res = await deliverNotice(
     noticeId,
     targets.map((a) => ({ assignmentId: a.id, kind: (a.notifiedAt ? "REMIND" : "NEW") as NoticeDmKind, needsReconfirm: false }))
   );
-  await event(prisma, { noticeId, type: "REMINDED", actor, detail: { count: res.delivered, failed: res.failed } });
-  await logActivity({ action: "VACATION_REMIND", actor: "ADMIN", actorName: actor.name, summary: `방학 근무·연차 공고 미응답자 ${res.delivered}명에게 확인 요청을 보냈습니다.`, meta: { noticeId } });
-  return res;
+  await event(prisma, { noticeId, type: "REMINDED", actor, detail: { count: res.delivered, failed: res.failed, noDates } });
+  await logActivity({
+    action: "VACATION_REMIND",
+    actor: "ADMIN",
+    actorName: actor.name,
+    summary: `방학 근무·연차 공고 미응답자 ${res.delivered}명에게 확인 요청을 보냈습니다.${noDates ? ` (선택할 날짜가 없는 ${noDates}명 제외)` : ""}`,
+    meta: { noticeId, noDates },
+  });
+  return { ...res, noDates };
 }
 
 export async function setNoticeStatus(noticeId: number, status: "CLOSED" | "ARCHIVED" | "PUBLISHED", actor: Actor) {
@@ -562,18 +636,7 @@ export async function employeeView(assignmentId: number, slackUserId: string, cl
   // 날짜별 판정에는 대기 신청을 날짜째 넘긴다(어느 발생분을 쓰는지는 날짜가 정한다)
   const pendings = await pendingAnnualRequests(emp.id, client);
   const cond = emp.department ? content.conditions[emp.department] ?? null : null;
-  const infos = content.dates.map((date) =>
-    dateInfo(date, {
-      employee: emp,
-      schedule: parseSchedule(emp.schedule),
-      holidays,
-      dayOffs: dayOffs.get(emp.id) ?? new Set(),
-      existing: byEmp.get(emp.id) ?? [],
-      unconfirmed: new Set(content.unconfirmed),
-      conditionReady: conditionMissing(cond).length === 0,
-      periodLastDay: periodLastDay(summary),
-    })
-  );
+  const infos = infosOf(emp, content, { holidays, dayOffs: dayOffs.get(emp.id) ?? new Set(), existing: byEmp.get(emp.id) ?? [], summary });
   const own = await client.leaveRequest.findMany({
     where: { vacationAssignmentId: a.id, status: { in: LIVE } },
     orderBy: { startDate: "asc" },
@@ -1340,6 +1403,9 @@ export async function noticeDashboard(noticeId: number) {
     }
   }
   const today = new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10);
+  // 날짜별 판정 — 직원 화면과 같은 함수. 고를 수 없는 날짜의 사유(기존 휴가·근무일 아님 등)를 칸에 적고,
+  // 고를 날짜가 하나도 없는 사람을 미응답자와 가른다. 게시 전(판이 없음)에는 배정도 없다
+  const infosBy = current ? await infosForAssignments(assignments, content) : new Map<number, DateInfo[]>();
 
   const rows = assignments.map((a) => {
     const active = subs.find((s) => s.id === a.activeSubmissionId) ?? null;
@@ -1370,6 +1436,13 @@ export async function noticeDashboard(noticeId: number) {
     const outside = myReqs
       .filter((r) => ["PRE_PENDING", "PENDING", "APPROVED", "CANCEL_PENDING"].includes(r.status) && !dates.includes(ymdOf(r.startDate)))
       .map((r) => ymdOf(r.startDate));
+    const infos = infosBy.get(a.id) ?? [];
+    // 고를 수 없는 날짜와 그 까닭 — 「기존 연차 신청 (승인)」처럼 이 공고 밖에서 잡힌 휴가가 여기 드러난다
+    const skip: Record<string, { status: string; reason: string }> = {};
+    for (const i of infos) {
+      const why = skipReason(i);
+      if (why) skip[i.date] = { status: i.status, reason: why };
+    }
     const state = assignmentState({
       removed: a.removed,
       slackLinked: reachable(a),
@@ -1377,6 +1450,7 @@ export async function noticeDashboard(noticeId: number) {
       draftSavedAt: a.draftSavedAt,
       hasSubmission: !!active,
       needsReconfirm: a.needsReconfirm,
+      nothingToChoose: nothingToChoose(infos),
     });
     return {
       assignmentId: a.id,
@@ -1386,7 +1460,9 @@ export async function noticeDashboard(noticeId: number) {
       state,
       notifyError: a.notifyError,
       firstOpenedAt: a.firstOpenedAt?.toISOString() ?? null,
+      lastOpenedAt: a.lastOpenedAt?.toISOString() ?? null,
       draftSavedAt: a.draftSavedAt?.toISOString() ?? null,
+      skip,
       active: active ? { id: active.id, docNo: active.docNo, kind: active.kind, versionNo: active.versionNo, submittedAt: active.submittedAt.toISOString() } : null,
       history: subs
         .filter((s) => s.assignmentId === a.id)

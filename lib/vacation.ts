@@ -323,6 +323,11 @@ export interface ExistingLeave {
   label: string;
   /** 이 공고(배정)로 만든 신청이면 true — 막지 않고 '이전 선택' 으로 보인다 */
   own: boolean;
+  /**
+   * 그 신청을 만든 공고 배정(일반 휴가신청·관리자 직접 반영이면 null). 여러 직원을 한꺼번에 읽을 때
+   * 부르는 쪽이 배정마다 `own` 을 가리는 재료다 — 다른 공고로 낸 신청은 `own` 이 아니다.
+   */
+  assignmentId?: number | null;
 }
 
 export interface DateContext {
@@ -390,6 +395,19 @@ export function isSelectable(i: DateInfo): boolean {
 export function skipReason(i: DateInfo): string | null {
   if (i.status !== "OPEN") return i.reason;
   return i.leaveBlocked;
+}
+
+/**
+ * 이 공고에서 **고를 날짜가 하나도 없는가** — 직원이 여는 화면과 같은 판정(`isSelectable`)이다.
+ *
+ * 그날 휴가를 이 공고가 아닌 경로(일반 휴가신청·관리자 직접 반영·다른 공고)로 이미 냈거나, 근무일이 아니거나,
+ * 운영조건 미확인으로 빠진 사람이다. 열어도 고를 칸이 없으므로 응답을 기다릴 사람이 아니다 — 현황이 그 사람을
+ * 「임시저장」·「미열람」으로 남기면 '신청을 마쳤는데 왜 미제출이냐' 가 되고, 확인 요청까지 나간다(실제로 겪었다).
+ *
+ * 판정할 날짜가 없으면(직원 정보를 못 읽은 배정 등) '없음' 으로 단정하지 않는다.
+ */
+export function nothingToChoose(infos: DateInfo[]): boolean {
+  return infos.length > 0 && !infos.some(isSelectable);
 }
 
 /** 모달·임시저장 값 정리 — 고를 수 없는 날짜는 버린다 */
@@ -757,7 +775,7 @@ export function renderSubmissionHtml(s: SubmissionSnapshot): string {
 
 /* ============================== 현황 ============================== */
 
-export type AssignmentState = "NOT_SENT" | "UNOPENED" | "OPENED" | "DRAFT" | "SUBMITTED" | "RECONFIRM" | "REMOVED";
+export type AssignmentState = "NOT_SENT" | "UNOPENED" | "OPENED" | "DRAFT" | "SUBMITTED" | "RECONFIRM" | "REMOVED" | "NO_DATES";
 
 export const ASSIGNMENT_STATE_LABEL: Record<AssignmentState, string> = {
   NOT_SENT: "배포 안 됨(슬랙 미연동·발송 실패)",
@@ -767,7 +785,15 @@ export const ASSIGNMENT_STATE_LABEL: Record<AssignmentState, string> = {
   SUBMITTED: "제출",
   RECONFIRM: "변경 안내 · 재확인 필요",
   REMOVED: "대상에서 빠짐",
+  NO_DATES: "선택할 날짜 없음",
 };
+
+/**
+ * 「임시저장」이 무슨 뜻인지 — 현황 화면이 그 상태 옆에 그대로 적는다.
+ * 이름만으로는 '거의 다 된 것' 으로 읽혀, 신청을 마친 줄 아는 직원이 미제출로 남아 있어도 알아채지 못했다.
+ */
+export const DRAFT_STATE_HINT =
+  "날짜를 고르고 「다음」까지 눌렀지만 서명·제출이 접수되지 않았습니다 — 연차·근무 선택으로 처리되지 않습니다.";
 
 export function assignmentState(a: {
   removed: boolean;
@@ -776,10 +802,15 @@ export function assignmentState(a: {
   draftSavedAt: Date | null;
   hasSubmission: boolean;
   needsReconfirm: boolean;
+  /** 이 공고에서 고를 날짜가 하나도 없다(`nothingToChoose`) — 안 넘기면 따지지 않는다 */
+  nothingToChoose?: boolean;
 }): AssignmentState {
   if (a.removed) return "REMOVED";
   if (a.hasSubmission && a.needsReconfirm) return "RECONFIRM";
   if (a.hasSubmission) return "SUBMITTED";
+  // 제출이 없는데 고를 날짜도 없다 — 기다릴 응답이 없는 사람이다. 열람·임시저장·발송 여부보다 앞선다
+  // (옛 임시저장이 남아 있어도, 그날 휴가가 다른 경로로 잡혔으면 그 임시저장은 뜻이 없다)
+  if (a.nothingToChoose) return "NO_DATES";
   if (!a.slackLinked) return "NOT_SENT";
   if (a.draftSavedAt) return "DRAFT";
   if (a.firstOpenedAt) return "OPENED";
@@ -789,6 +820,7 @@ export function assignmentState(a: {
 /**
  * 확인 알림 대상 — 아직 제출하지 않은 사람뿐. 정상근무를 고른 제출자에게는 보내지 않는다.
  * 발송이 실패했던 사람(NOT_SENT)도 다시 보낼 대상이다 — 슬랙 연동이 있을 때만(부르는 쪽이 거른다).
+ * 고를 날짜가 없는 사람(NO_DATES)에게는 보내지 않는다 — 열어도 고를 칸이 없다.
  */
 export function remindable(state: AssignmentState): boolean {
   return state === "UNOPENED" || state === "OPENED" || state === "DRAFT" || state === "NOT_SENT";

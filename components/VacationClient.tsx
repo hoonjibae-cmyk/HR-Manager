@@ -6,6 +6,7 @@ import {
   ATTESTATIONS,
   ASSIGNMENT_STATE_LABEL,
   CONDITION_FIELDS,
+  DRAFT_STATE_HINT,
   NOTICE_BODY,
   dayLabel,
   emptyContent,
@@ -141,7 +142,12 @@ function NoticePanel({ id, employees, departments }: { id: number; employees: Em
     setMsg("");
     try {
       const j = await call(`/api/vacation/notices/${id}`, { method: "POST", body: JSON.stringify({ action, ...extra }) });
-      if (action === "remind") setMsg(`확인 요청을 ${j.delivered}명에게 보냈습니다.${j.failed?.length ? ` 못 보냄: ${j.failed.join(", ")}` : ""}`);
+      if (action === "remind")
+        setMsg(
+          `확인 요청을 ${j.delivered}명에게 보냈습니다.${j.failed?.length ? ` 못 보냄: ${j.failed.join(", ")}` : ""}` +
+            // 조용히 빠지면 '왜 이 사람은 안 받았나' 를 알 수 없다
+            (j.noDates ? ` 선택할 날짜가 없는 ${j.noDates}명(그날 휴가가 이미 잡힘 등)에게는 보내지 않았습니다.` : "")
+        );
       if (action === "revise") setTab("edit");
       await load();
       router.refresh();
@@ -172,7 +178,7 @@ function NoticePanel({ id, employees, departments }: { id: number; employees: Em
         )}
         {status === "PUBLISHED" && (
           <>
-            <button className="btn-outline text-xs" onClick={() => act("remind", "아직 제출하지 않은 직원에게만 중립적인 확인 요청 DM 을 보냅니다(첫 안내가 닿지 않았던 직원에게는 처음 안내를 다시 보냅니다). 제출한 직원(정상근무 선택 포함)에게는 보내지 않습니다.")} disabled={busy}>
+            <button className="btn-outline text-xs" onClick={() => act("remind", "아직 제출하지 않은 직원에게만 중립적인 확인 요청 DM 을 보냅니다(첫 안내가 닿지 않았던 직원에게는 처음 안내를 다시 보냅니다). 제출한 직원(정상근무 선택 포함)과 선택할 날짜가 없는 직원(그날 휴가가 이미 잡힌 경우 등)에게는 보내지 않습니다.")} disabled={busy}>
               미응답자 확인 요청
             </button>
             <button className="btn-outline text-xs" onClick={() => act("close", "공고를 마감합니다. 마감 후에도 직원의 변경·문의는 받고 '마감 후 제출'로 기록됩니다. 다른 연차 신청은 막히지 않습니다.")} disabled={busy}>
@@ -649,7 +655,7 @@ function StatusView({ id, d, onChange }: { id: number; d: any; onChange: () => v
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+      <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 gap-2">
         {[
           ["대상", c.total],
           ["미열람", c.UNOPENED ?? 0],
@@ -658,13 +664,22 @@ function StatusView({ id, d, onChange }: { id: number; d: any; onChange: () => v
           ["제출", c.SUBMITTED ?? 0],
           ["재확인 필요", c.RECONFIRM ?? 0],
           ["배포 안 됨", c.NOT_SENT ?? 0],
+          // 그날 휴가가 이 공고 밖에서 이미 잡혔거나 근무일이 아닌 사람 — 기다릴 응답이 없다
+          ["선택할 날짜 없음", c.NO_DATES ?? 0],
         ].map(([k, v]) => (
           <div key={k as string} className="card p-3">
-            <div className="text-[11px] text-slate-500">{k}</div>
+            <div className="text-[11px] text-slate-500 break-keep">{k}</div>
             <div className="text-lg font-bold tnum">{v}</div>
           </div>
         ))}
       </div>
+      {/* 「임시저장」은 이름만으로는 '거의 다 된 것' 으로 읽힌다 — 접수되지 않은 상태라는 것과 할 일을 적는다 */}
+      {(c.DRAFT ?? 0) > 0 && (
+        <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 break-keep leading-relaxed">
+          <b>임시저장 {c.DRAFT}명</b> — {DRAFT_STATE_HINT} 본인이 안내 DM 의 버튼으로 다시 열어 <b>서명하고 제출</b>까지 눌러야
+          접수됩니다(다시 열면 고른 값이 채워져 있습니다). <b>미응답자 확인 요청</b>을 누르면 다시 열 버튼이 DM 으로 갑니다.
+        </p>
+      )}
       {err && <p className="text-sm text-red-600" role="alert">{err}</p>}
 
       <div className="card overflow-auto">
@@ -728,19 +743,40 @@ function StatusView({ id, d, onChange }: { id: number; d: any; onChange: () => v
                 </td>
                 <td className="td whitespace-nowrap">
                   {ASSIGNMENT_STATE_LABEL[r.state as keyof typeof ASSIGNMENT_STATE_LABEL]}
+                  {/* 언제 저장된 것인지 — 그 뒤로 다시 열어 제출하지 않았다는 뜻이다 */}
+                  {r.state === "DRAFT" && (
+                    <div className="text-[11px] text-amber-700" title={DRAFT_STATE_HINT}>
+                      서명·제출 전{r.draftSavedAt ? ` · ${kst(r.draftSavedAt)} 저장` : ""}
+                    </div>
+                  )}
+                  {r.state === "NO_DATES" && (
+                    <div className="text-[11px] text-slate-400" title="이 공고에서 고를 날짜가 없어 응답을 기다리지 않습니다 — 까닭은 날짜 칸에 적혀 있습니다.">
+                      응답 대상 아님
+                    </div>
+                  )}
                   {r.notifyError && <div className="text-[11px] text-red-600">{r.notifyError}</div>}
                   {r.inquiries > 0 && <div className="text-[11px] text-brand-700">문의 {r.inquiries}건</div>}
                 </td>
                 {dates.map((dt) => {
                   const ch = r.choices[dt]?.choice;
                   const rq = r.requests[dt];
-                  const dr = !ch && r.draft?.[dt];
+                  // 고를 수 없는 날짜의 까닭 — 「기존 연차 신청 (승인)」은 이 공고 밖(일반 휴가신청·관리자 직접 반영·
+                  // 다른 공고)에서 이미 잡힌 휴가다. 이것이 안 보이면 신청을 마친 사람이 미응답으로만 보인다
+                  const sk = !ch ? r.skip?.[dt] : null;
+                  const dr = !ch && !sk && r.draft?.[dt];
                   return (
                     <td key={dt} className="td text-center whitespace-nowrap">
                       {ch === "LEAVE" ? (
                         <span className="text-brand-700 font-semibold">연차</span>
                       ) : ch === "WORK" ? (
                         <span className="text-slate-600">근무</span>
+                      ) : sk ? (
+                        <span
+                          className={`inline-block max-w-[14rem] truncate align-bottom text-[11px] ${sk.status === "EXISTING" ? "text-slate-600" : "text-slate-400"}`}
+                          title={`선택 대상 아님 — ${sk.reason}${sk.status === "EXISTING" ? " (이 공고가 아닌 경로로 이미 잡힌 휴가입니다)" : ""}`}
+                        >
+                          {sk.reason}
+                        </span>
                       ) : dr ? (
                         <span className="text-slate-300" title="임시저장 — 제출 전이라 선택으로 보지 않습니다">({dr === "LEAVE" ? "연차" : "근무"})</span>
                       ) : (
@@ -788,6 +824,8 @@ function StatusView({ id, d, onChange }: { id: number; d: any; onChange: () => v
       <p className="text-[11px] text-slate-500">
         연차 처리 상태는 기존 연차 결재 흐름을 따릅니다(승인되면 연차 원장에 차감). 신청일을 관리자가 대신 바꾸는 기능은 없습니다 — 조정이 필요하면
         반려 사유로 안내하고 직원이 다시 고릅니다. 사실 확인 필요 표시는 자동으로 차감·무급 처리하지 않으며, 정정은 기존 연차 취소·조정 절차로 합니다.
+        날짜 칸의 작은 글씨는 그 직원이 그 날짜를 고를 수 없는 까닭입니다 — 「기존 … 신청」·「연차 사용 반영」은 이 공고가 아닌 경로(일반 휴가신청·관리자
+        직접 반영·다른 공고)로 이미 잡힌 휴가이고, 고를 날짜가 하나도 없는 직원은 「선택할 날짜 없음」으로 따로 셉니다.
       </p>
     </div>
   );
