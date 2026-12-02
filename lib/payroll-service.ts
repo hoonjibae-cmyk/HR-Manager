@@ -801,9 +801,8 @@ export async function runPayrollMonth(
           r.bizIncomeP > 0
             ? { cap: payInput.ratioWageCap ?? null, withNonCompete: (r.nonCompeteP ?? 0) > 0 }
             : null,
-        // 경업금지 보상금을 비과세로 처리해 산정한 달(회사 설정 — `rates.nonCompeteNonTax`) — 명세서가 그 줄을
-        // 「경업금지 보상금(비과세)」로, 세무 시트 비고가 「비과세 처리」로 적는다. 설정을 나중에 바꿔도 그 달
-        // 실제로 산정한 방식이 기록에 남는다(다시 산정하면 그때 설정을 따른다). 과세로 산정한 달은 적지 않는다
+        // 회사 설정에 따라 보상금을 자동 공제 기준에서 제외했는지 기록한다.
+        // 문서의 항목명·판관비 분류와는 별개인 내부 산정 이력이다.
         ...(r.nonCompeteNonTaxP > 0 ? { nonCompeteNonTax: true } : {}),
         // 비율제 근로계약의 그 달 비율급 전체(식대·차량유지비와 별도 사업장 몫을 가르기 전) — 기록의 baseP 는
         // 비과세분을 뗀 나머지라, 명세서가 '이 달 비율급 X원' 을 적을 때 이 값을 쓴다. **이 값이 있는 기록은

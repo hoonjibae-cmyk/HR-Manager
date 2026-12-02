@@ -4,7 +4,7 @@ import { won, wonUnit, ymd, ymdKo, josa, hoursLabel } from "./format";
 import { INCOME_TYPE_LABEL } from "./constants";
 import { logoImg, stampImg, type DocCompany, type DocEmployee } from "./documents";
 import { carryoverNotice, type CarryoverInfo } from "./leave-payout";
-import { ratioPctLabel, nonCompeteNonTaxOf } from "./non-compete";
+import { ratioPctLabel } from "./non-compete";
 import { recordSplit, type BizPayer } from "./ratio-employee";
 import {splitNonCompeteStatement,NON_COMPETE_STATEMENT_NAME,type NonCompeteHistory} from './non-compete-statement';
 import {
@@ -254,10 +254,8 @@ export function payslipHtml(args: {
   const displayed=separated?.main ?? split.wage;
   const bizPart = split.biz?.gross ?? 0;
   const baseLabel = ratioWorker ? (bizPart ? "비율급(근로소득분)" : "비율급") : "기본급";
-  // 경업금지 보상금을 비과세로 처리해 산정한 달(회사 설정 스위치 — 그 달 산정이 남긴 표시)에는 식대처럼
-  // 「(비과세)」를 붙인다. 지금 설정이 아니라 **그 달 실제로 산정한 방식**이다 — 4대보험·근로소득세 기준에서
-  // 빠진 항목이 무엇인지 명세서만 보고 알 수 있어야 한다. 과세로 산정한 달은 예전 그대로 아무 표시도 없다
-  const ncLabel = nonCompeteNonTaxOf(p.breakdown) ? "경업금지 보상금(비과세)" : "경업금지 보상금";
+  // 보상금의 회계 분류와 공제 설정을 문서의 항목명에 섞지 않는다.
+  const ncLabel = "경업금지 보상금";
 
   // 유급휴직 급여·휴업수당 — 기본급 바로 아래에 구분별로 적는다(그 기간의 기본급 대신 나간 돈이다).
   // 줄 이름은 산정 때 남긴 근거에서 읽고, 근거와 금액이 맞지 않으면 한 줄로 적는다(`leavePayRows`)
@@ -747,9 +745,7 @@ export function payslipHtml(args: {
       // 완전비율제는 매출 × 비율로 수수료·비율급과 **별도로** 주는 돈이다 — 위탁은 강의위탁계약서 제5조·제7조
       // (사업소득 3.3%), 비율제 근로자는 근로계약서 제8조(상한은 비율급과 합쳐 잰다). 월급제는 월 급여 총액
       // 안에서 기본급과 구분한 몫이다(근로계약서 제8조).
-      // **이 각주는 보상금이 과세인지 비과세인지 적지 않는다**(2026-11) — 세무 처리는 회사 설정 스위치
-      // (`Company.nonCompeteNonTax`)와 세무대리인 지정값이 정한다. 각주가 '과세' 라고 못박으면 그 처리와 어긋난
-      // 문서가 된다. 비과세로 처리해 산정한 달은 위 지급 항목의 라벨이 「경업금지 보상금(비과세)」로 알린다(ncLabel).
+      // 회계 분류는 판관비이며, 명세서에서 별도의 세무 성격을 단정하지 않는다.
       if (p.payScheme === "RATIO") {
         const nc = bd?.nonCompete;
         const formula =
@@ -870,7 +866,7 @@ export function nonCompeteStatementHtml({employee:e,payroll:p,company:c,history}
       <div class="small">· 당월 산정 근거: ${esc(formula)} = ${wonUnit(part.gross)}.</div>
       <div class="small">· 누적 기간: ${history.firstMonth} ~ ${history.throughMonth} (${history.months}개 산정월). 기존 급여 산정 기록을 기준으로 당월 금액을 한 번 포함한 누적액입니다.</div>
       <div class="small">· 이 금액은 근로소득·사업소득 지급명세서의 지급액과 구분하여 기재했습니다.</div>
-      ${p.incomeType==='FREELANCE'?'<div class="small">· 원천징수액은 저장된 당월 소득세·지방소득세를 보상금 비율로 배분한 금액이며, 나머지 원천징수액은 별도 사업소득 명세서에 기재했습니다. 총 공제액은 변경하지 않았습니다.</div>':!nonCompeteNonTaxOf(p.breakdown)?'<div class="small">· 과세로 산정한 기록입니다. 저장된 공제액은 근로소득 명세서에 유지했으며, 이 명세서 분리로 과세·비과세 처리를 변경하지 않았습니다.</div>':''}
+      ${p.incomeType==='FREELANCE'?'<div class="small">· 원천징수액은 저장된 당월 소득세·지방소득세를 보상금 비율로 배분한 금액이며, 나머지 원천징수액은 별도 사업소득 명세서에 기재했습니다. 총 공제액은 변경하지 않았습니다.</div>':''}
     </div>`;
 }
 

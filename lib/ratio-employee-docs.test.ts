@@ -953,11 +953,12 @@ describe("명세서 — 통상시급 각주는 근로계약서 제4조 ③ 과 �
     );
   });
 
-  it("경업금지 보상금을 비과세로 산정한 달도 통상시급 식은 같다 — 표의 줄만 「(비과세)」로 바뀐다", () => {
+  it("보상금의 기존 공제 설정은 통상시급 식과 명세서 항목명을 바꾸지 않는다", () => {
     const p = record(full, 15_000_000);
     const flagged = { ...p, breakdown: JSON.stringify({ ...JSON.parse(p.breakdown!), nonCompeteNonTax: true }) };
     const html = payslipHtml({ employee: emp(), payroll: flagged, company, bizPayer: payer });
-    expect(cells(html)).toContain("경업금지 보상금(비과세) 450,000"); // 표의 줄
+    expect(cells(html)).toContain("경업금지 보상금 450,000");
+    expect(cells(html)).not.toContain("경업금지 보상금(비과세)");
     expect(text(html)).toContain("통상시급 23,271원 = (비율급 4,350,000원 + 식대 200,000원 = 4,550,000원) ÷");
   });
 

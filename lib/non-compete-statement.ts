@@ -2,6 +2,7 @@ import {recordSplit,type SplittableRecord} from './ratio-employee';
 
 /** 직원용 보상금 명세서의 표시명. 세무자료의 실제 지급처와 별도로 관리한다. */
 export const NON_COMPETE_STATEMENT_NAME='목동유쌤영어학원';
+export const NON_COMPETE_ACCOUNT_LABEL='판매비와관리비(판관비)';
 
 export interface StatementAmount {gross:number;totalDeduct:number;net:number}
 export interface NonCompeteRecord extends SplittableRecord {

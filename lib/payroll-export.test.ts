@@ -268,7 +268,7 @@ describe("비고 — 경업금지 보상금 금액(v1.58.2)", () => {
     expect(r.grossTotal).toBe(3_200_000);
     expect(reconcileRow(r)).toBe(0);
   });
-  it("비과세로 처리해 산정한 달은 급여 열에서 빼 「복리후생비_비과세」 열로 가른다 — 비고가 그 열이 무엇인지 밝힌다(v1.69)", () => {
+  it("기존 공제 설정과 관계없이 본표에서 보상금을 빼 별도 시트로 보낸다", () => {
     const r = buildExportRow(
       rec({
         name: "가상강사",
@@ -283,7 +283,7 @@ describe("비고 — 경업금지 보상금 금액(v1.58.2)", () => {
     // '포함' 이 아니라 '별도' — 세전급여·세전총계·입금액에 들어 있지 않다
     expect(r.note).toBe("4대보험(근로소득) · 경업금지 보상금 300,000원 별도(2관 경업금지보상금 시트)");
     expect(r.welfareNonTax).toBe(0);
-    // 표시가 없거나 깨진 근거면 금액만 적는다(과세로 산정한 달) — 가르지 않고 세전급여에 그대로 둔다
+    // 표시가 없거나 깨진 근거라도 동일하게 별도 시트로 보낸다.
     for (const breakdown of ["{}", null, "깨진 값", undefined]) {
       const taxed = buildExportRow(
         rec({ name: "가상강사", incomeType: "EMPLOYEE", nonCompeteP: 300_000, gross: 500_000, net: 500_000, breakdown }),
@@ -322,13 +322,16 @@ describe("2관 경업금지보상금 별도 시트",()=>{
     expect(main[1]).not.toContain("복리후생비_비과세");expect(wb.SheetNames).toEqual(["2026년 11월","경업금지보상금"]);
     const nc=XLSX.utils.sheet_to_json<any[]>(wb.Sheets["경업금지보상금"],{header:1,blankrows:false});
     expect(nc[0][0]).toContain("가상 2관");expect(nc[0][0]).not.toContain("가상 1관");expect(nc[2][2]).toBe(300000);
+    expect(nc[2][7]).toContain('판매비와관리비(판관비)');expect(JSON.stringify(nc)).not.toContain('비과세');
     expect(out.rows[0].grossTotal+out.nonCompeteRows[0].amount).toBe(3500000);
     expect(out.rows[0].netPay+out.nonCompeteRows[0].net).toBe(3160000);
   });
-  it("과세로 산정한 기록도 보상금은 분리하되 기존 공제와 과세 표시를 보존한다",()=>{
+  it("기존 공제를 유지하면서 회계 분류는 판관비로 표시한다",()=>{
     const {out}=book([worker({breakdown:"{}"})]);
     expect(out.rows[0].grossTotal).toBe(3200000);expect(out.rows[0].deduction).toBe(310000);
-    expect(out.nonCompeteTaxed).toEqual(["가상강사선생님"]);expect(out.nonCompeteRows[0].note).toContain("과세 산정 기록");
+    expect(out.nonCompeteTaxed).toEqual(["가상강사선생님"]);expect(out.nonCompeteRows[0].note).toContain("판매비와관리비(판관비)");
+    expect(out.nonCompeteRows[0].note).toContain('공제액은 근로소득 시트에 유지');
+    expect(out.nonCompeteRows[0].note).not.toContain('비과세');
     expect(reconcileRow(out.rows[0])).toBe(0);
   });
   it("위탁 보상금은 원천징수액을 비례 배분하고 지급·공제 합계가 원본과 일치한다",()=>{

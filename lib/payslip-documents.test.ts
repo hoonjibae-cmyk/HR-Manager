@@ -71,6 +71,9 @@ describe('근로·사업소득 명세서 분리',()=>{
     const h=text(groups[0].documents[2].html);
     expect(h).toContain('발급 명의 목동유쌤영어학원');expect(h).not.toMatch(/실제 지급처|지급처 정보|가상 1관 법인|가상 2관 학원/);
     expect(h).toContain('이번 달 경업금지보상금 1,150,830원');expect(h).toContain('1,450,830원');expect(h).toContain('2025-12 ~ 2026-11');
+    expect(h).not.toContain('비과세');
+    f.payroll.breakdown=JSON.stringify({...JSON.parse(f.payroll.breakdown),nonCompeteNonTax:true});
+    expect(text(buildPayslipDocumentGroups(f)[0].documents[2].html)).not.toContain('비과세');
     const wage=groups[0].documents[0].html.match(/<table class="pay">([\s\S]*?)<\/table>/)![1];
     expect(wage).toContain('4,189,895');expect(wage).not.toContain('1,150,830');
   });

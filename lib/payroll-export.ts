@@ -31,10 +31,9 @@ import * as XLSX from "xlsx-js-style";
 import { variableOvertimeOf } from "./payroll";
 import { recordSplit } from "./ratio-employee";
 import { isContractorContract } from "./constants";
-import { nonCompeteWithdrawMemo } from "./bank-account";
 import { nonCompeteNonTaxOf } from "./non-compete";
 import { readUnpaidLeaveMeta, unpaidLeaveNote } from "./unpaid-leave";
-import {splitNonCompeteStatement} from './non-compete-statement';
+import {splitNonCompeteStatement,NON_COMPETE_ACCOUNT_LABEL} from './non-compete-statement';
 
 export interface ExportPayrollRecord {
   incomeType: string;
@@ -196,11 +195,6 @@ export function statutoryDeductionOf(r: ExportPayrollRecord): number {
  */
 export { variableOvertimeOf };
 
-/**
- * 이전 내보내기 형식의 머리글. 기존 호출부와 호환을 위해 상수를 유지한다.
- */
-export const WELFARE_NONTAX_HEADER = "복리후생비_비과세";
-
 export function buildExportRow(r: ExportPayrollRecord, payDate: string, status = ""): ExportRow {
   const overtimePay = variableOvertimeOf(r);
   const unusedLeavePay = r.unusedLeaveP || 0;
@@ -350,16 +344,13 @@ export function buildPayrollExportWorkbook(args: {
   const nonCompeteRows:BizExportRow[]=args.records.filter(r=>(r.nonCompeteP || 0)>0).map(r=>{
     const nc=splitNonCompeteStatement({...r,totalDeduct:r.totalDeduct ?? r.gross-r.net}).nonCompete;
     return {name:`${r.employee.name}선생님`,payDate,amount:nc.gross,tax:nc.tax,local:nc.local,net:nc.net,id:r.employee.rrn || '',
-      note:r.incomeType==='FREELANCE'?'사업소득 원천징수액에서 지급액 비율로 배분':nonCompeteNonTaxOf(r.breakdown)
-        ?'비과세 산정 기록':'과세 산정 기록: 공제액은 근로소득 시트에 유지, 세무 처리 확인 필요'};
+      note:`회계 분류: ${NON_COMPETE_ACCOUNT_LABEL}` + (r.incomeType==='FREELANCE'?' · 사업소득 원천징수액에서 지급액 비율로 배분':
+        !nonCompeteNonTaxOf(r.breakdown)?' · 공제액은 근로소득 시트에 유지':'')};
   });
 
   // 평소 0 인 열은 원래 시트에 없다 — 값이 있는 달에만 붙여 합계가 맞게 한다
   const hasExpense = rows.some((r) => r.expense !== 0);
   const hasOther = rows.some((r) => r.otherDeduct !== 0);
-  // 복리후생비_비과세(경업금지 보상금) — 가른 사람이 있는 달에만 붙인다. **숫자 열의 맨 끝**(기타 앞)이다:
-  // 세무사무소가 늘 보던 앞쪽 열(세전급여 … 주차비)의 자리가 밀리지 않고, 급여 열의 두 식에 끼어들지도 않는다
-  const hasWelfare = rows.some((r) => r.welfareNonTax !== 0);
 
   const header = [
     "",
@@ -376,7 +367,6 @@ export function buildPayrollExportWorkbook(args: {
     "월정기주차비(50%)차감",
     ...(hasExpense ? ["실비 정산(±)"] : []),
     ...(hasOther ? ["기타공제"] : []),
-    ...(hasWelfare ? [WELFARE_NONTAX_HEADER] : []),
     "기타",
     "ID",
     "재직 상태",
@@ -397,7 +387,6 @@ export function buildPayrollExportWorkbook(args: {
     r.parking || null,
     ...(hasExpense ? [r.expense || null] : []),
     ...(hasOther ? [r.otherDeduct || null] : []),
-    ...(hasWelfare ? [r.welfareNonTax || null] : []),
     r.note,
     r.id,
     r.status,
@@ -420,7 +409,6 @@ export function buildPayrollExportWorkbook(args: {
     sum((r) => r.parking),
     ...(hasExpense ? [sum((r) => r.expense)] : []),
     ...(hasOther ? [sum((r) => r.otherDeduct)] : []),
-    ...(hasWelfare ? [sum((r) => r.welfareNonTax)] : []),
     "",
     "",
     rows.some((r) => r.status) ? `퇴직 ${rows.filter((r) => r.status).length}명` : "",
@@ -428,20 +416,6 @@ export function buildPayrollExportWorkbook(args: {
 
   const title = `${args.companyName} · ${args.year}년 ${args.month}월 급여자료 (지급일 ${payDate})`;
   const aoa: any[][] = [[title], header, ...body, total];
-  // 표 아래 줄 가운데 **경고가 아닌 풀이** — 붉게 칠하지 않는다(정상인 달에 경고처럼 보이면 경고가 무뎌진다)
-  const plainRows = new Set<number>();
-  if (hasWelfare) {
-    aoa.push([]);
-    plainRows.add(aoa.length);
-    aoa.push([
-      `※ ${WELFARE_NONTAX_HEADER} = 경업금지 보상금(비과세 처리). 세전급여·세전총계·입금액(공제후)에 넣지 않았습니다 — ` +
-        // 학원 통장에 찍히는 문구를 적는다 — 이 시트를 통장 내역과 맞춰 보는 쪽(세무사무소)이 보는 것은 출금 내역이다
-        `급여와 구분해 지급하는 금액이라 은행 이체 파일에도 급여와 다른 줄(출금통장표시 「${nonCompeteWithdrawMemo(
-          "이름",
-          args.month
-        )}」)로 실립니다.`,
-    ]);
-  }
 
   // 합계가 어긋난 행은 시트 안에 남긴다 (조용히 넘기면 신고가 틀어진다)
   const mismatches = rows
@@ -527,9 +501,9 @@ export function buildPayrollExportWorkbook(args: {
       });
     }
   }
-  // 경고 줄 — 붉게. 풀이 줄(plainRows)은 머리글 색으로 차분하게
+  // 경고 줄은 붉게 표시한다.
   for (let r = totalRow + 1; r < aoa.length; r++)
-    put(r, 0, { font: plainRows.has(r) ? { sz: 10, color: { rgb: NAVY } } : { sz: 10, bold: true, color: { rgb: RED } } });
+    put(r, 0, { font: { sz: 10, bold: true, color: { rgb: RED } } });
 
   // 기타(비고) 칸 — 경업금지 보상금·휴직·휴업(기간과 휴업수당 금액)이 붙으면 길어진다. 가장 긴 비고에 맞춰
   // 넓힌다(한글은 두 칸으로 센다).
@@ -541,10 +515,7 @@ export function buildPayrollExportWorkbook(args: {
   ws["!cols"] = [
     { wch: 14 }, // 이름
     { wch: 10 }, // 지급일
-    // 숫자 열 — 복리후생비_비과세는 머리글이 길어 한 줄에 들어가게 조금 넓힌다(좁으면 '…비과' / '세' 로 꺾인다)
-    ...Array.from({ length: lastNumCol - firstNumCol + 1 }, (_, i) => ({
-      wch: hasWelfare && firstNumCol + i === lastNumCol ? 19 : 13,
-    })),
+    ...Array.from({ length: lastNumCol - firstNumCol + 1 }, () => ({ wch: 13 })),
     { wch: noteWch }, // 기타
     { wch: 17 }, // ID
     { wch: 17 }, // 재직 상태 (퇴직 + 날짜)
@@ -587,7 +558,7 @@ function bizSheet(
     ...rows.map((r) => [r.name, r.payDate, r.amount, r.tax, r.local, r.net, r.id, r.note || "비율제 근로자 근로소득 상한 초과분"]),
     [`합계 (${rows.length}명)`, "", sum((r) => r.amount), sum((r) => r.tax), sum((r) => r.local), sum((r) => r.net), "", ""],
     [],
-    [compensation?'※ 경업금지보상금은 위 사업장 지급분으로 별도 구분했습니다. 저장된 산정 기록과 과세 처리 표시는 비고를 확인하세요.':"※ 이 시트는 위 사업장 명의의 사업소득(3.3%) 신고분입니다 — 첫 시트(근로소득)와 섞지 마세요."],
+    [compensation?`※ 경업금지보상금의 회계 분류는 ${NON_COMPETE_ACCOUNT_LABEL}이며, 위 사업장 지급분으로 별도 구분했습니다. 공제액은 기존 산정 기록을 기준으로 표시합니다.`:"※ 이 시트는 위 사업장 명의의 사업소득(3.3%) 신고분입니다 — 첫 시트(근로소득)와 섞지 마세요."],
   ];
   const missing = rows.filter((r) => !r.id).map((r) => r.name);
   if (missing.length) aoa.push([`⚠️ 주민등록번호(ID)가 비어 있는 사람: ${missing.join(", ")}`]);

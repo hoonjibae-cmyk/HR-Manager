@@ -32,7 +32,7 @@ import {
   resolveNonCompetePay,
   nonCompeteNonTaxOf,
   withNonCompeteNonTax,
-  NON_COMPETE_NONTAX_RISK_NOTE,
+  NON_COMPETE_DEDUCTION_SETTING_NOTE,
 } from "./non-compete";
 import {
   contractHtml,
@@ -539,10 +539,11 @@ describe("급여명세서 — 보상금 줄과 각주", () => {
     expect(t).not.toContain("금액입니다(과세)");
   });
 
-  it("비과세로 처리해 산정한 달은 「경업금지 보상금(비과세)」 — 그 달 산정이 남긴 표시를 따른다(v1.59)", () => {
+  it("기존 공제 설정과 관계없이 보상금 명칭에는 비과세를 붙이지 않는다", () => {
     const flagged = { ...payroll, breakdown: JSON.stringify({ nonCompeteNonTax: true }) };
     const t = spaced(payslipHtml({ employee: emp(), payroll: flagged, company }));
-    expect(t).toContain("경업금지 보상금(비과세) 300,000");
+    expect(t).toContain("경업금지 보상금 300,000");
+    expect(t).not.toContain("경업금지 보상금(비과세)");
     // 과세로 산정한 달(표시 없음)은 예전 그대로 — 아무 표시도 붙지 않는다
     const plain = spaced(payslipHtml({ employee: emp(), payroll, company }));
     expect(plain).toContain("경업금지 보상금 300,000");
@@ -658,9 +659,10 @@ describe("비과세 처리 스위치 — 회사 설정(rates.nonCompeteNonTax)",
     expect(b.bizIncomeP).toBe(1_450_000);
   });
 
-  it("산정 근거에 비과세로 처리했다는 사실을 남긴다(꺼져 있으면 없다)", () => {
-    expect(on.notes.some((n) => n.includes("경업금지 보상금 300,000원을 비과세로 처리했습니다"))).toBe(true);
-    expect(off.notes.some((n) => n.includes("비과세로 처리했습니다"))).toBe(false);
+  it("산정 근거에는 자동 공제 기준에서 제외한 사실만 남긴다", () => {
+    expect(on.notes.some((n) => n.includes("경업금지 보상금 300,000원을 자동 공제 산정 기준에서 제외했습니다"))).toBe(true);
+    expect(on.notes.filter(n=>n.startsWith('경업금지 보상금')).join(' ')).not.toContain('비과세');
+    expect(off.notes.some((n) => n.includes("자동 공제 산정 기준에서 제외했습니다"))).toBe(false);
   });
 });
 
@@ -695,10 +697,10 @@ describe("그 달 산정이 남긴 비과세 처리 표시 — nonCompeteNonTaxO
     expect(withNonCompeteNonTax("[1,2]", true)).toBe("[1,2]");
   });
 
-  it("설정 화면의 경고는 무엇을 떠안는지와 먼저 할 일을 함께 적는다", () => {
-    expect(NON_COMPETE_NONTAX_RISK_NOTE).toContain("열거된 항목");
-    expect(NON_COMPETE_NONTAX_RISK_NOTE).toContain("추징");
-    expect(NON_COMPETE_NONTAX_RISK_NOTE).toContain("세무대리인과 확인한 뒤");
+  it("설정 안내는 판관비 분류와 자동 공제 기준을 구분한다", () => {
+    expect(NON_COMPETE_DEDUCTION_SETTING_NOTE).toContain("판관비는 회계 분류");
+    expect(NON_COMPETE_DEDUCTION_SETTING_NOTE).toContain("자동 공제 산정 기준");
+    expect(NON_COMPETE_DEDUCTION_SETTING_NOTE).not.toContain("비과세");
   });
 });
 

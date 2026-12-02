@@ -187,7 +187,7 @@ async function payslipContent(payrollId: number) {
   const sourceHash=payslipSourceHash({recordHash,employee,company,students,
     terms:{payScheme:monthEmp.payScheme,ratioPercent:monthEmp.ratioPercent,incRevenuePercent:monthEmp.incRevenuePercent,
       incThreshold:monthEmp.incThreshold,incPerStudent:monthEmp.incPerStudent},leaveCarryover,
-      ...(compensationHistory?{formatVersion:'non-compete-separate-20261202',compensationHistory}:{})});
+      ...(compensationHistory?{formatVersion:'non-compete-sga-20261202',compensationHistory}:{})});
   return {pr,groups,recordHash,sourceHash};
 }
 

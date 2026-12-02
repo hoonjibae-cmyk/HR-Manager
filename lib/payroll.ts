@@ -1190,8 +1190,8 @@ export function computePayroll(
   const nonCompeteNonTaxP = rates.nonCompeteNonTax === true && insured ? Math.max(nonCompeteP, 0) : 0;
   if (nonCompeteNonTaxP > 0)
     notes.push(
-      `경업금지 보상금 ${nonCompeteNonTaxP.toLocaleString()}원을 비과세로 처리했습니다 — 회사 설정` +
-        `(4대보험·근로소득세 기준에서 제외). 세무대리인과 확인한 처리여야 합니다.`
+      `경업금지 보상금 ${nonCompeteNonTaxP.toLocaleString()}원을 자동 공제 산정 기준에서 제외했습니다 — 회사 설정` +
+        `(4대보험·근로소득세 기준에서 제외).`
     );
   const nonTax = mealP + carP + (emp.nonTaxTotal ?? 0) + nonCompeteNonTaxP;
   const taxableGross = Math.max(gross - nonTax, 0);
