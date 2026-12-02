@@ -33,6 +33,7 @@ export interface SendCandidate {
   status: string;
   /** 동일 수신주소에 근로·사업소득 명세서를 두 통으로 구분해 보낸다. */
   splitIncome?: boolean;
+  nonCompete?:boolean;
 }
 
 export interface SendPlan {
@@ -99,8 +100,9 @@ export function sendConfirmText(
 
   const split = plan.targets.filter(r => r.splitIncome);
   if (split.length)
-    parts.push("", `근로·사업소득 분리 발송 ${split.length}명`, nameList(split),
-      "  → 각자의 위 수신주소로 근로소득용·사업소득용 메일을 두 통 나누어 보냅니다.");
+    parts.push("", `명세서 분리 발송 ${split.length}명`, nameList(split),
+      "  → 각자의 위 수신주소로 사업소득 메일과 그 밖의 명세서 메일을 두 통 나누어 보냅니다.");
+  if(plan.targets.some(r=>r.nonCompete))parts.push('', '경업금지보상금은 별도 명세서로 첨부하며, 근로소득 명세서에서는 제외합니다.');
 
   if (plan.noEmail.length)
     parts.push(

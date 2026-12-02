@@ -6,6 +6,7 @@ import { logoImg, stampImg, type DocCompany, type DocEmployee } from "./document
 import { carryoverNotice, type CarryoverInfo } from "./leave-payout";
 import { ratioPctLabel, nonCompeteNonTaxOf } from "./non-compete";
 import { recordSplit, type BizPayer } from "./ratio-employee";
+import {splitNonCompeteStatement,NON_COMPETE_STATEMENT_NAME,type NonCompeteHistory} from './non-compete-statement';
 import {
   readUnpaidLeaveMeta,
   unpaidSpansLabelKo,
@@ -238,15 +239,19 @@ export function payslipHtml(args: {
   payDate?: Date;
   /** 별도 사업장 — 근로소득 상한을 넘은 비율급을 사업소득으로 지급하는 곳(있을 때 상호를 적는다) */
   bizPayer?: BizPayer | null;
+  /** 보상금은 별도 명세서로 발급하고 이 명세서의 항목·합계에서 제외한다. */
+  separateNonCompete?:boolean;
 }): string {
   const { employee: e, payroll: p, company: c } = args;
   const isFree = p.incomeType === "FREELANCE";
-  const title = isFree ? "사업소득 지급명세서" : "임금명세서";
+  const title = isFree ? "사업소득 지급명세서" : args.separateNonCompete ? "근로소득 지급명세서" : "임금명세서";
   const payDate = args.payDate ?? new Date();
   // 비율제 근로계약 — 기본급 자리가 비율급(성과급)이다. 근로소득 상한을 넘은 몫은 이 회사의 임금이
   // 아니므로 이 명세서에서 빼고(합계도 근로분만) 별도 사업장의 사업소득 지급명세서로 넘긴다.
   const ratioWorker = p.payScheme === "RATIO" && p.ratioEmployee === true;
   const split = recordSplit(p);
+  const separated=args.separateNonCompete?splitNonCompeteStatement(p):null;
+  const displayed=separated?.main ?? split.wage;
   const bizPart = split.biz?.gross ?? 0;
   const baseLabel = ratioWorker ? (bizPart ? "비율급(근로소득분)" : "비율급") : "기본급";
   // 경업금지 보상금을 비과세로 처리해 산정한 달(회사 설정 스위치 — 그 달 산정이 남긴 표시)에는 식대처럼
@@ -271,7 +276,7 @@ export function payslipHtml(args: {
       ["직책수당", p.positionP],
       ["식대(비과세)", p.mealP],
       ["차량유지비(비과세)", p.carP],
-      [ncLabel, p.nonCompeteP ?? 0],
+      [ncLabel, args.separateNonCompete?0:p.nonCompeteP ?? 0],
       ["인센티브", p.incentiveP],
       ["상여금", p.bonusP],
       ["연차미사용수당", p.unusedLeaveP],
@@ -299,8 +304,8 @@ export function payslipHtml(args: {
   const dedRows: [string, number][] = (
     isFree
       ? ([
-          ["소득세(3%)", p.incomeTaxD],
-          ["지방소득세(0.3%)", p.localTaxD],
+          ["소득세(3%)", p.incomeTaxD-(separated?.nonCompete.tax || 0)],
+          ["지방소득세(0.3%)", p.localTaxD-(separated?.nonCompete.local || 0)],
           ...commonDed,
         ] as [string, number][])
       : ([
@@ -653,11 +658,11 @@ export function payslipHtml(args: {
     <tr><th>${
       // 경업금지 보상금은 경업금지 의무의 대가라 '임금 항목' 머리글 아래 두면 성격이 흐려진다 —
       // 그 달만 '지급 항목' 으로 적는다(없는 달은 예전 명세서와 한 글자도 다르지 않게 둔다)
-      p.nonCompeteP ? "지급 항목" : "임금 항목"
+      p.nonCompeteP && !args.separateNonCompete ? "지급 항목" : isFree?'지급 항목':"임금 항목"
     }</th><th>지급 금액</th><th>공제 항목</th><th>공제 금액</th></tr></thead>
     <tbody>${bodyRows}
-      <tr class="total"><td>지급액 계</td><td class="num">${won(split.wage.gross)}</td><td>공제액 계</td><td class="num">${won(split.wage.totalDeduct)}</td></tr>
-      <tr class="total"><td colspan="3" style="text-align:right">실수령액</td><td class="num">${won(split.wage.net)}</td></tr>
+      <tr class="total"><td>지급액 계</td><td class="num">${won(displayed.gross)}</td><td>공제액 계</td><td class="num">${won(displayed.totalDeduct)}</td></tr>
+      <tr class="total"><td colspan="3" style="text-align:right">실수령액</td><td class="num">${won(displayed.net)}</td></tr>
     </tbody>
   </table>
   ${basisBlock}
@@ -738,6 +743,7 @@ export function payslipHtml(args: {
     }
     ${(() => {
       if (!p.nonCompeteP) return "";
+      if(args.separateNonCompete)return `<div class="small">· 경업금지보상금 ${wonUnit(p.nonCompeteP)}은 이 명세서의 지급액 계와 실수령액에서 제외했으며, 별도 「경업금지보상금 명세서」에 당월 금액과 누적액을 기재했습니다.</div>`;
       // 완전비율제는 매출 × 비율로 수수료·비율급과 **별도로** 주는 돈이다 — 위탁은 강의위탁계약서 제5조·제7조
       // (사업소득 3.3%), 비율제 근로자는 근로계약서 제8조(상한은 비율급과 합쳐 잰다). 월급제는 월 급여 총액
       // 안에서 기본급과 구분한 몫이다(근로계약서 제8조).
@@ -834,6 +840,38 @@ export function bizIncomeSlipHtml(args: {
     }(월 ${won(cap)}원${withNc ? " — 비율급과 경업금지 보상금의 합계 기준" : ""})을 넘는 비율급으로, ${esc(e.name)}님과 ${esc(payer.name)} 사이의 용역위탁계약(제3조)에 따라 ${esc(josa(payer.name, "이", "가"))} 지급합니다. 근로소득이 아니므로 4대보험료·근로소득세를 공제하지 않습니다.</div>`}
     <div class="small">· 사업소득 원천징수: 지급액의 3.3%(소득세 3% + 지방소득세 0.3%) — 「소득세법」 제127조. 다른 소득과 합산하여 다음 해 5월 종합소득세 신고 대상이 될 수 있습니다.</div>
   </div>`;
+}
+
+/** 직원용 보상금 명세서는 학원 표시명만 쓰며 실제 지급처는 세무자료에 구분한다. */
+export function nonCompeteStatementHtml({employee:e,payroll:p,company:c,history}:{
+  employee:DocEmployee;payroll:DocPayroll;company:DocCompany;history:NonCompeteHistory;
+}):string {
+  const part=splitNonCompeteStatement(p).nonCompete;
+  const bd=(()=>{try{return p.breakdown?JSON.parse(p.breakdown):null;}catch{return null;}})();
+  const nc=bd?.nonCompete;
+  const formula=nc && typeof nc.ratio==='number' && typeof nc.revenue==='number'
+    ?`매출 기준액 ${wonUnit(nc.revenue)} × ${ratioPctLabel(nc.ratio)}`:'해당 월 급여 산정 기록의 경업금지보상금';
+  return `${head({...c,name:NON_COMPETE_STATEMENT_NAME,logo:null},'<div class="small">경업금지보상금 명세서 발급</div>')}
+    <div class="doc-title" style="letter-spacing:0.12em">경업금지보상금 명세서</div>
+    <p class="muted" style="text-align:center">${p.year}년 ${p.month}월분 · ${esc(e.name)}</p>
+    ${(p.reissueCount || 0)>0?`<p style="text-align:center" class="small">정정 발급 (제${p.reissueCount}차)${p.firstSentAt?` · 최초 발급일 ${ymd(p.firstSentAt)}`:''} · 앞서 발급한 같은 월 보상금 명세서를 대체합니다.</p>`:''}
+    <table class="kv">
+      <tr><th>성명</th><td>${esc(e.name)}</td><th>산정월</th><td>${p.year}년 ${p.month}월</td></tr>
+      <tr><th>발급 명의</th><td colspan="3">${NON_COMPETE_STATEMENT_NAME}</td></tr>
+    </table>
+    <table class="pay" style="margin-top:14px">
+      <thead><tr><th>구분</th><th>금액</th></tr></thead><tbody>
+      <tr><td>이번 달 경업금지보상금</td><td class="num"><b>${wonUnit(part.gross)}</b></td></tr>
+      <tr><td>이전 월까지 누적액</td><td class="num">${wonUnit(history.priorAmount)}</td></tr>
+      <tr class="total"><td>누적액 (이번 달 포함)</td><td class="num">${wonUnit(history.cumulative)}</td></tr>
+      ${p.incomeType==='FREELANCE'?`<tr><td>소득세·지방소득세 (배분액)</td><td class="num">${wonUnit(part.totalDeduct)}</td></tr><tr><td>이번 달 차인지급액</td><td class="num">${wonUnit(part.net)}</td></tr>`:''}
+      </tbody></table>
+    <div class="clause" style="margin-top:12px">
+      <div class="small">· 당월 산정 근거: ${esc(formula)} = ${wonUnit(part.gross)}.</div>
+      <div class="small">· 누적 기간: ${history.firstMonth} ~ ${history.throughMonth} (${history.months}개 산정월). 기존 급여 산정 기록을 기준으로 당월 금액을 한 번 포함한 누적액입니다.</div>
+      <div class="small">· 이 금액은 근로소득·사업소득 지급명세서의 지급액과 구분하여 기재했습니다.</div>
+      ${p.incomeType==='FREELANCE'?'<div class="small">· 원천징수액은 저장된 당월 소득세·지방소득세를 보상금 비율로 배분한 금액이며, 나머지 원천징수액은 별도 사업소득 명세서에 기재했습니다. 총 공제액은 변경하지 않았습니다.</div>':!nonCompeteNonTaxOf(p.breakdown)?'<div class="small">· 과세로 산정한 기록입니다. 저장된 공제액은 근로소득 명세서에 유지했으며, 이 명세서 분리로 과세·비과세 처리를 변경하지 않았습니다.</div>':''}
+    </div>`;
 }
 
 /* ============================ 재직증명서 ============================ */
@@ -1090,7 +1128,8 @@ export function revenueDetailHtml(args: {
   /** 명단에 적혀 있던 배분율 — 계약과 다르면 경고를 적는다 */
   sheetPercent?: number | null;
   /** 별도 지급처의 단독 비율급 내역서. 확정 산정값과 지급대상 제외액을 명시한다. */
-  businessSettlement?: { revenue:number; ratioAmount:number; additionalAmount:number; additionalPercent:number|null; excluded:number; payable:number };
+  businessSettlement?: { revenue:number; ratioAmount:number; additionalAmount:number; additionalPercent:number|null; excluded:number; payable:number;
+    allocationCap?:number|null;separateNonCompete?:number };
 }): string {
   const { employee: e, company: c } = args;
   const calculated = summarizeRevenueShare(args.students, { percent: args.percent });
@@ -1176,6 +1215,7 @@ export function revenueDetailHtml(args: {
       bs
         ? `<div class="small">· 본 내역서는 ${esc(c.name)}의 사업소득 지급명세서에 기재한 <b>지급대상액 ${wonUnit(bs.payable)}</b>의 산정 근거입니다.</div>
           <div class="small">· 산정 기준액 중 <b>${wonUnit(bs.excluded)}</b>은 타 사업장의 근로소득에 포함되는 금액으로, <b>당초부터 ${esc(c.name)}의 사업소득 지급대상에 포함되지 않습니다.</b> 본 지급처가 지급할 사업소득에서 사후 공제하는 금액이 아닙니다.</div>
+          ${bs.separateNonCompete?`<div class="small">· 기존 합산 산정 기준 ${wonUnit(bs.allocationCap ?? bs.excluded+bs.separateNonCompete)} 중 경업금지보상금 ${wonUnit(bs.separateNonCompete)}은 별도 명세서로 구분했습니다. 실제 근로소득 배정액은 ${wonUnit(bs.excluded)}이며, 이 사업소득 지급대상액에는 별도 보상금이 포함되지 않습니다.</div>`:''}
           ${!args.students.length ? '<div class="small">· 이 달은 학생별 산정 명단 없이 확정된 월 매출 합계 기준으로 표시합니다.</div>' : calculated.revenue!==bs.revenue ? `<div class="small">· 현재 명단 매출 합계 ${wonUnit(calculated.revenue)}와 확정 산정 기준 매출 ${wonUnit(bs.revenue)}가 다릅니다. 지급대상액은 확정 산정 기록을 사용합니다.</div>` : ''}`
         : isBiz
         ? `<div class="small">· 본 내역서는 사업소득 지급명세서의 <b>지급총액</b> 산출 근거로 첨부됩니다. 위탁계약이므로 주휴·연차·퇴직금·4대보험은 적용되지 않습니다.</div>`

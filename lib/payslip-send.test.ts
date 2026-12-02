@@ -83,7 +83,7 @@ describe("확인창 문안", () => {
   it("근로·사업소득 동시 지급 대상은 같은 주소로 두 통 발송함을 알린다", () => {
     const t = sendConfirmText(planPayslipSend([c({name:"분리 대상",splitIncome:true}),c({name:"일반 대상"})]),2026,11,opts)!;
     expect(t).toContain("고른 2명");
-    expect(t).toContain("근로·사업소득 분리 발송 1명");
+    expect(t).toContain("명세서 분리 발송 1명");
     expect(t).toContain("각자의 위 수신주소");
     expect(t).toContain("메일을 두 통");
   });

@@ -6,6 +6,7 @@ function fake() {
   let serial=Promise.resolve();
   const db:any={payrollRecord:{findUnique:vi.fn(async()=>structuredClone(state.record)),update:vi.fn(async({data}:any)=>Object.assign(state.record,data))},
     emailLog:{findFirst:vi.fn(async({where}:any)=>state.logs.find((r:any)=>Object.entries(where).every(([k,v])=>r[k]===v)) || null),
+      findMany:vi.fn(async({where}:any)=>state.logs.filter((r:any)=>Object.entries(where).every(([k,v])=>r[k]===v))),
       create:vi.fn(async({data}:any)=>{const row={id:state.logs.length+1,...data};state.logs.push(row);return structuredClone(row);}),
       update:vi.fn(async({where,data}:any)=>{const row=state.logs.find((r:any)=>r.id===where.id);Object.assign(row,data);return row;})},
     $queryRaw:vi.fn(async()=>[]),$transaction:vi.fn((fn:any)=>{const task=serial.then(()=>fn(db));serial=task.catch(()=>{});return task;})};
@@ -59,6 +60,15 @@ describe('지급처별 명세서 이메일 발송',()=>{
   it('일반 직원은 기존 한 통 발송을 유지한다',async()=>{
     const f=fake();f.groups.splice(0,2,{...f.groups[0],kind:'STANDARD'});await f.send();expect(f.transport.sendMail).toHaveBeenCalledTimes(1);
     expect(f.transport.sendMail.mock.calls[0][0].from).toBe('가상 발신자 <hr@example.invalid>');
+  });
+  it('이전 서식 일부가 발송된 뒤 구성이 달라져도 다른 종류 메일을 먼저 보내지 않는다',async()=>{
+    const f=fake();f.state.logs.push({id:1,payrollId:101,revision:0,kind:'STANDARD',status:'SENT',sourceHash:'old-format',to:'fake@example.invalid'});
+    await expect(f.send()).rejects.toThrow('서식');expect(f.transport.sendMail).not.toHaveBeenCalled();
+  });
+  it('보상금이 있는 근로 메일 본문은 근로소득과 보상금을 구분해 표시한다',()=>{
+    const f=fake(),group={...f.groups[0],nonCompete:{main:{gross:4189895,totalDeduct:30000,net:4159895},compensation:{gross:1150830,totalDeduct:0,net:1150830}}};
+    const mail=payslipMailText(f.state.record,group);expect(mail.text).toContain('근로소득: 4,189,895원');
+    expect(mail.text).toContain('경업금지보상금: 1,150,830원');expect(mail.text).toContain('각각 별도 파일');expect(mail.text).not.toMatch(/11,495,230원|실제 지급처/);
   });
   it('사업소득 메일의 정정 본문에도 급여·근로 문구나 다른 지급처 금액이 들어가지 않는다',()=>{
     const f=fake(),r={...f.state.record,reissueCount:2,firstSentAt:new Date('2026-12-01')};

@@ -1,23 +1,27 @@
 import type { Transporter } from 'nodemailer';
 import { ymd } from './format';
-import { payslipRecordHash,type PayslipMailKind } from './payslip-documents';
+import { payslipRecordHash,type PayslipMailKind,type PayslipHtmlGroup } from './payslip-documents';
 
 interface MailGroup {
   kind:PayslipMailKind;payerName:string;gross:number;totalDeduct:number;net:number;
+  nonCompete?:PayslipHtmlGroup['nonCompete'];
   attachments:{filename:string;content:Buffer}[];
 }
 interface MailBatch {groups:MailGroup[];recordHash:string;sourceHash:string}
 
 export function payslipMailText(r:any,group:MailGroup) {
   const business=group.kind==='BUSINESS' || group.kind==='STANDARD' && r.incomeType==='FREELANCE';
-  const title=business?'사업소득 지급명세서':group.kind==='WAGE'?'임금명세서':'급여명세서';
+  const title=group.kind==='NON_COMPETE'?'경업금지보상금 명세서':group.nonCompete?'근로소득·경업금지보상금 명세서':business?'사업소득 지급명세서':group.kind==='WAGE'?'임금명세서':'급여명세서';
   const fix=r.reissueCount>0;
-  const attachmentLine=business?'사업소득 지급명세서와 산정 내역서를 첨부합니다.':group.kind==='WAGE'?'임금명세서와 보강 오버타임 산정 내역서를 첨부합니다.':'급여명세서를 첨부합니다.';
+  const attachmentLine=group.kind==='NON_COMPETE'?'경업금지보상금 명세서를 첨부합니다.':group.nonCompete?'근로소득 지급명세서와 경업금지보상금 명세서를 각각 별도 파일로 첨부합니다.':business?'사업소득 지급명세서와 산정 내역서를 첨부합니다.':group.kind==='WAGE'?'임금명세서와 보강 오버타임 산정 내역서를 첨부합니다.':'급여명세서를 첨부합니다.';
+  const amounts=group.nonCompete
+    ?`근로소득: ${group.nonCompete.main.gross.toLocaleString()}원\n경업금지보상금: ${group.nonCompete.compensation.gross.toLocaleString()}원\n근로소득 공제액: ${group.nonCompete.main.totalDeduct.toLocaleString()}원\n근로소득 차인지급액: ${group.nonCompete.main.net.toLocaleString()}원\n경업금지보상금 차인지급액: ${group.nonCompete.compensation.net.toLocaleString()}원\n차인지급액 합계: ${group.net.toLocaleString()}원`
+    :`지급 구분: ${group.kind==='NON_COMPETE'?'경업금지보상금':business?'사업소득':'근로소득'}\n지급총액: ${group.gross.toLocaleString()}원\n${business?'원천징수액':'공제액'}: ${group.totalDeduct.toLocaleString()}원\n차인지급액: ${group.net.toLocaleString()}원`;
   return {
     subject:`${fix?'[정정] ':''}[${group.payerName}] ${r.year}년 ${r.month}월 ${title}`,
     text:`${r.employee.name}님, ${r.year}년 ${r.month}월 ${attachmentLine}\n`
       +(fix?`본 메일의 첨부 문서가 해당 지급처의 최종본이며 이전에 보낸 같은 지급처의 명세서를 대체합니다.\n${r.firstSentAt?`최초 발급일: ${ymd(r.firstSentAt)}\n`:''}`:'')
-      +`\n지급 구분: ${business?'사업소득':'근로소득'}\n지급총액: ${group.gross.toLocaleString()}원\n${business?'원천징수액':'공제액'}: ${group.totalDeduct.toLocaleString()}원\n차인지급액: ${group.net.toLocaleString()}원\n\n${group.payerName} 드림`,
+      +`\n${amounts}\n\n${group.payerName} 드림`,
   };
 }
 
@@ -43,6 +47,11 @@ export async function deliverPayslip(r:any,to:string,{db,transport,render,from}:
       const current=await tx.payrollRecord.findUnique({where:{id:r.id}});
       if(!current || current.reissueCount!==revision || payslipRecordHash(current)!==batch.recordHash)
         throw new Error('명세서 발송 중 산정 자료가 변경되었습니다. 다시 조회해 주세요.');
+      const previous=await tx.emailLog.findMany({where:{payrollId:r.id,revision}});
+      if(previous.some((p:any)=>p.status==='SENT' && (p.sourceHash!==batch.sourceHash || p.to!==to)))
+        throw new Error('일부 명세서가 발송된 뒤 자료·서식 또는 수신주소가 변경되었습니다. 발송 이력을 확인해 주세요.');
+      if(previous.some((p:any)=>p.status==='PENDING'))
+        throw new Error('이 명세서의 발송 결과를 확인 중입니다. 이메일 발송 이력을 먼저 확인해 주세요.');
       const where={payrollId:r.id,revision,kind:group.kind};
       const sent=await tx.emailLog.findFirst({where:{...where,status:'SENT'},orderBy:{id:'desc'}});
       if(sent) {

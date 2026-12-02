@@ -1,6 +1,7 @@
 import { prisma } from "./db";
 import { htmlToPdf, htmlPagesToPdf, htmlDocumentsToPdfs, mergePdfs, docGroupsToPdf, type PdfOptions } from "./pdf";
-import { buildPayslipDocumentGroups,payslipRecordHash,payslipSourceHash } from './payslip-documents';
+import { buildPayslipDocumentGroups,payslipAttachmentPlan,payslipRecordHash,payslipSourceHash } from './payslip-documents';
+import {nonCompeteHistory} from './non-compete-statement';
 import { newHirePackageGroups, contractGroups, confirmBusinessIncomeHtml } from "./documents";
 import {
   certEmploymentHtml,
@@ -178,11 +179,15 @@ async function payslipContent(payrollId: number) {
   const roster=monthEmp.payScheme==='INCENTIVE' || monthEmp.payScheme==='RATIO'
     ? await incentiveRosterFor(pr.employeeId,pr.year,pr.month):[];
   const students=rosterToStudents(roster || []);
-  const groups=buildPayslipDocumentGroups({employee,payroll:{...payroll,classRevenue:pr.classRevenue},company,terms:monthEmp,students});
+  const prior=(pr.nonCompeteP || 0)>0?await prisma.payrollRecord.findMany({where:{employeeId:pr.employeeId,
+    OR:[{year:{lt:pr.year}},{year:pr.year,month:{lt:pr.month}}]},select:{year:true,month:true,nonCompeteP:true}}):[];
+  const compensationHistory=(pr.nonCompeteP || 0)>0?nonCompeteHistory(pr.year,pr.month,pr.nonCompeteP || 0,prior):undefined;
+  const groups=buildPayslipDocumentGroups({employee,payroll:{...payroll,classRevenue:pr.classRevenue},company,terms:monthEmp,students,compensationHistory});
   const recordHash=payslipRecordHash(pr as any);
   const sourceHash=payslipSourceHash({recordHash,employee,company,students,
     terms:{payScheme:monthEmp.payScheme,ratioPercent:monthEmp.ratioPercent,incRevenuePercent:monthEmp.incRevenuePercent,
-      incThreshold:monthEmp.incThreshold,incPerStudent:monthEmp.incPerStudent},leaveCarryover});
+      incThreshold:monthEmp.incThreshold,incPerStudent:monthEmp.incPerStudent},leaveCarryover,
+      ...(compensationHistory?{formatVersion:'non-compete-separate-20261202',compensationHistory}:{})});
   return {pr,groups,recordHash,sourceHash};
 }
 
@@ -202,13 +207,12 @@ export async function genPayslip(payrollId:number) {
 /** 이메일용: 근로·사업소득을 분리하고 각 산정 내역서를 별도 파일로 첨부한다. */
 export async function genPayslipEmails(payrollId:number) {
   const {pr,groups,recordHash,sourceHash}=await payslipContent(payrollId);
-  // 일반 명세서는 기존처럼 첨부 한 파일을 유지한다.
-  const renderBodies=groups.flatMap(g=>g.kind==='STANDARD'?[g.documents.map(d=>d.html)]:g.documents.map(d=>[d.html]));
+  const plans=groups.map(payslipAttachmentPlan);
+  const renderBodies=plans.flatMap(plan=>plan.map(a=>a.bodies));
   const pdfs=await htmlDocumentsToPdfs(renderBodies);
   let index=0;
-  const output=groups.map(g=>({...g,documents:undefined,attachments:g.kind==='STANDARD'
-    ? [{filename:`${pr.incomeType==='FREELANCE'?'사업소득지급명세서':'급여명세서'}_${pr.employee.name}_${pr.year}-${pr.month}.pdf`,content:pdfs[index++]}]
-    : g.documents.map(d=>({filename:`${d.label}_${pr.employee.name}_${pr.year}-${pr.month}.pdf`,content:pdfs[index++]}))}));
+  const output=groups.map((g,i)=>({...g,documents:undefined,attachments:plans[i].map(a=>({
+    filename:`${a.label}_${pr.employee.name}_${pr.year}-${pr.month}.pdf`,content:pdfs[index++]}))}));
   // 발송용 파일을 나누어도 기존 문서 발급 이력과 로컬 보관본은 유지한다.
   const path=await save(await mergePdfs(pdfs),`급여명세서_${pr.employee.name}_${pr.year}-${pr.month}.pdf`);
   await record(pr.employeeId,'PAYSLIP',`급여명세서 ${pr.year}.${pr.month} - ${pr.employee.name}`,path,{payrollId,mailKinds:groups.map(g=>g.kind)});

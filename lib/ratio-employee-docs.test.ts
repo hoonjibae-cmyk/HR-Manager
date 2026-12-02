@@ -794,7 +794,7 @@ describe("식대(비과세)는 비율급 안에 든 금액 — 명세서·내역
     expect(text(revenueDetailHtml(base))).not.toContain("식대 등 비과세");
   });
 
-  it("세무 시트 — 총계는 상한 500만 그대로이고, 비고에 그 달 보상금 금액을 적는다", () => {
+  it("세무 시트 — 상한 500만에서 보상금을 제외하고 별도 시트 금액을 비고에 적는다", () => {
     const row = buildExportRow(
       {
         ...(rr as any),
@@ -811,11 +811,11 @@ describe("식대(비과세)는 비율급 안에 든 금액 — 명세서·내역
       },
       "11월 07일"
     );
-    expect(row.grossTotal).toBe(5_000_000);
-    expect(row.basePay).toBe(5_000_000);
+    expect(row.grossTotal).toBe(4_550_000);
+    expect(row.basePay).toBe(4_550_000);
     expect(reconcileRow(row)).toBe(0);
-    // 과세 여부는 적지 않고 '얼마가 보상금인지' 만 적는다 — 처리는 세무대리인의 몫
-    expect(row.note).toBe("4대보험(근로소득) · 상한 초과분 별도 시트 · 경업금지 보상금 450,000원 포함");
+    // 저장된 공제는 유지하고 실제 지급처의 보상금 시트로 금액을 분리한다.
+    expect(row.note).toBe("4대보험(근로소득) · 상한 초과분 별도 시트 · 경업금지 보상금 450,000원 별도(2관 경업금지보상금 시트)");
     // 보상금이 없는 달은 비고가 예전 그대로다
     expect(buildExportRow(exportRec(), "11월 07일").note).toBe("4대보험(근로소득) · 상한 초과분 별도 시트");
   });

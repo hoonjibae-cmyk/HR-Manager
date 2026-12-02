@@ -53,6 +53,7 @@ interface Rec {
   bizIncomeP?: number;
   bizTaxD?: number;
   bizLocalTaxD?: number;
+  nonCompeteP?:number;
   incentiveP: number;
   bonusP: number;
   status: string;
@@ -410,19 +411,15 @@ export default function PayrollClient({ today }: { today: string }) {
             w.mismatches?.length ? `합계가 맞지 않는 행 ${w.mismatches.length}건:\n${w.mismatches.join("\n")}` : "",
             // 비율제 근로자의 상한 초과분은 별도 시트 — 지급처(별도 사업장) 이름이 비어 있으면 알린다
             w.bizPayerMissing?.length
-              ? `별도 사업장(사업소득 지급처) 정보가 비어 있습니다: ${w.bizPayerMissing.join("·")}\n→ 설정 → 회사 정보에 넣으세요. 상한 초과분은 '별도 사업장 사업소득' 시트에 따로 실렸습니다.`
+              ? `별도 사업장 지급처 정보가 비어 있습니다: ${w.bizPayerMissing.join("·")}\n→ 설정 → 회사 정보에 넣으세요. 사업소득과 경업금지보상금은 각 별도 시트에서 확인하세요.`
               : "",
             // 산정한 뒤에 휴직·휴업 등록이 바뀐 사람 — 시트의 금액이 지금 등록과 다르다
             w.unpaidStale?.length
               ? `휴직·휴업이 급여에 반영되지 않은 ${w.unpaidStale.length}명: ${w.unpaidStale.join(", ")}\n→ 「급여 일괄 산정」을 다시 누른 뒤 받으세요(발송 완료된 행은 잠금 해제 먼저).`
               : "",
-            // 경업금지 보상금 — 비과세로 산정한 달만 「복리후생비_비과세」 열로 갈린다. 과세로 산정한 4대보험
-            // 직원은 가르지 않았으므로(공제·명세서와 시트가 어긋나지 않게) 누구인지와 할 일을 알린다
+            // 보상금을 과세로 산정한 기록은 원본 공제를 유지하므로 세무 검토 대상자를 알린다.
             w.nonCompeteTaxed?.length
-              ? `경업금지 보상금을 과세로 산정한 ${w.nonCompeteTaxed.length}명: ${w.nonCompeteTaxed.join(", ")}\n→ 이 사람들의 보상금은 「복리후생비_비과세」 열로 가르지 않고 세전급여에 그대로 두었습니다(비고에 금액).\n→ ` +
-                (w.nonCompeteNonTaxOn
-                  ? "비과세 처리 설정을 켜기 전에 산정한 기록입니다. 「급여 일괄 산정」을 다시 누른 뒤 받으세요(발송 완료된 행은 잠금 해제 먼저)."
-                  : "따로 적으려면 설정 → 회사 정보의 「경업금지 보상금 — 세무 처리」를 켜고 「급여 일괄 산정」을 다시 누른 뒤 받으세요.")
+              ? `경업금지보상금을 과세로 산정한 ${w.nonCompeteTaxed.length}명: ${w.nonCompeteTaxed.join(", ")}\n→ 보상금은 2관의 별도 시트로 구분했고, 저장된 공제액은 근로소득 시트에 유지했습니다. 사업장별 세무 처리를 확인한 뒤 전달하세요.`
               : "",
           ].filter(Boolean);
           if (msgs.length) alert("⚠️ 확인이 필요합니다\n\n" + msgs.join("\n\n"));
@@ -559,7 +556,8 @@ export default function PayrollClient({ today }: { today: string }) {
         name: r.employee.name,
         email: payslipEmailOf(r.employee),
         status: r.status,
-        splitIncome: !!recordSplit(r).biz,
+        splitIncome: !!recordSplit(r).biz || r.incomeType==='FREELANCE' && (r.nonCompeteP || 0)>0,
+        nonCompete: (r.nonCompeteP || 0)>0,
       })),
     [recs]
   );

@@ -33,7 +33,7 @@ export async function GET(req: Request) {
     );
 
   const company = await getCompany();
-  const { buffer, rows, bizRows, mismatches, missingId, welfareNonTax, nonCompeteTaxed } = buildPayrollExportWorkbook({
+  const { buffer, rows, bizRows, nonCompeteRows, mismatches, missingId, nonCompeteTaxed } = buildPayrollExportWorkbook({
     year,
     month,
     payday: company.payday ?? 7,
@@ -43,7 +43,7 @@ export async function GET(req: Request) {
   });
   // 비율제 근로자의 상한 초과분이 있는데 별도 사업장 정보가 비어 있으면 화면이 알린다
   // (시트는 내준다 — 세무사가 먼저 숫자를 봐야 하는 경우가 있다. 다만 지급처 이름이 비어 있다고 적힌다)
-  const bizPayerMissing = bizRows.length && !company.bizPayer ? company.bizPayerMissing : [];
+  const bizPayerMissing = (bizRows.length || nonCompeteRows.length) && !company.bizPayer ? company.bizPayerMissing : [];
   // 산정한 뒤에 무급휴직 등록이 바뀐 사람 — 시트의 금액이 지금 등록과 다르다(다시 산정해야 맞는다)
   const unpaidStale = await unpaidStaleNames(year, month, records);
 
@@ -54,8 +54,8 @@ export async function GET(req: Request) {
       `${year}.${month} 세무사무소 제출자료 내려받기 — ${rows.length}명` +
       (bizRows.length ? ` (별도 사업장 사업소득 ${bizRows.length}명 별도 시트)` : "") +
       // 경업금지 보상금을 급여 열에서 빼 따로 적은 달 — 세무사무소에 어떤 모양으로 넘겼는지 남긴다
-      (welfareNonTax.length ? ` (경업금지 보상금 ${welfareNonTax.length}명 「복리후생비_비과세」 열)` : "") +
-      (nonCompeteTaxed.length ? ` (보상금 과세 산정 ${nonCompeteTaxed.length}명은 가르지 않음)` : ""),
+      (nonCompeteRows.length ? ` (경업금지보상금 ${nonCompeteRows.length}명 2관 별도 시트)` : "") +
+      (nonCompeteTaxed.length ? ` (보상금 과세 산정 ${nonCompeteTaxed.length}명 세무 처리 확인)` : ""),
     meta:
       mismatches.length || nonCompeteTaxed.length
         ? { ...(mismatches.length ? { mismatches } : {}), ...(nonCompeteTaxed.length ? { nonCompeteTaxed } : {}) }
