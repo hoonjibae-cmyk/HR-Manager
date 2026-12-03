@@ -4,12 +4,14 @@ import DocHub from "@/components/DocHub";
 import { DOCUMENT_TYPE_LABEL } from "@/lib/constants";
 import { bizIncomeConfirmApplies } from "@/lib/insured-wage";
 import { ymd,kstTodayYmd } from "@/lib/format";
+import { personnelFormContract,personnelContractSelect } from '@/lib/personnel-form-contract';
 
 export const dynamic = "force-dynamic";
 
 export default async function DocumentsPage({searchParams}:{searchParams:{employeeId?:string}}) {
+  const today=kstTodayYmd();
   const [employees, docs] = await Promise.all([
-    prisma.employee.findMany({orderBy:[{active:'desc'},{empNo:'asc'}],select:{id:true,name:true,department:true,position:true,active:true,resignDate:true,incomeType:true,payScheme:true,isContractor:true,ratioEmployee:true}}),
+    prisma.employee.findMany({orderBy:[{active:'desc'},{empNo:'asc'}],select:{id:true,name:true,department:true,position:true,active:true,resignDate:true,incomeType:true,payScheme:true,isContractor:true,ratioEmployee:true,contracts:{where:{status:{not:'DRAFT'}},select:personnelContractSelect}}}),
     prisma.document.findMany({
       orderBy: { createdAt: "desc" },
       take: 30,
@@ -21,12 +23,12 @@ export default async function DocumentsPage({searchParams}:{searchParams:{employ
     <div>
       <PageHeader
         title="문서 발급"
-        desc="사직서·휴직신청서·복직신청서 양식을 출력하고 재직·경력·퇴직·해촉증명서를 PDF로 발급합니다."
+        desc="사직서·계약해지 요청서·휴직신청서·복직신청서 양식을 출력하고 각종 증명서를 PDF로 발급합니다."
       />
 
       <div className="mb-6">
         <DocHub
-          today={kstTodayYmd()}
+          today={today}
           initialEmployeeId={searchParams.employeeId}
           employees={employees.map((e) => ({
             id: e.id,
@@ -36,6 +38,7 @@ export default async function DocumentsPage({searchParams}:{searchParams:{employ
             active:e.active,
             incomeType:e.incomeType,
             resignDate:e.resignDate?.toISOString() ?? null,
+            contractor:personnelFormContract(e,today).contractor,
             bizConfirm: bizIncomeConfirmApplies(e),
           }))}
         />

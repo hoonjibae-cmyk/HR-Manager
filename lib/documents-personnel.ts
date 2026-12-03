@@ -7,8 +7,9 @@ const blank='<span style="display:inline-block;min-width:110px">&nbsp;</span>';
 const date=(v?:string|Date|null)=>v?ymd(v):'　　　　년　　 월　　 일';
 
 /** 신청 양식 출력만 수행한다. 승인·퇴직·휴직 상태를 변경하는 문서가 아니다. */
-export function personnelFormHtml({input:v,employee:e,company:c}:{input:PersonnelFormInput;employee:DocEmployee|null;company:DocCompany}):string {
+export function personnelFormHtml({input:v,employee:e,company:c,contractPeriod}:{input:PersonnelFormInput;employee:DocEmployee|null;company:DocCompany;contractPeriod?:{startDate:Date;endDate:Date|null}|null}):string {
   if(v.kind==='RESIGNATION')return resignationFormHtml(v,e,c);
+  if(v.kind==='CONTRACT_TERMINATION')return contractTerminationHtml(v,e,c,contractPeriod);
   const label=PERSONNEL_FORM_LABEL[v.kind];
   const section=(name:string,value:string)=>`<tr><th style="width:110px">${name}</th><td style="height:90px;white-space:pre-wrap;overflow-wrap:anywhere">${esc(value)||'&nbsp;'}</td></tr>`;
   const fields=`<tr><th>휴직 기간</th><td>${date(v.startDate)} ~ ${date(v.endDate)}</td></tr>`+
@@ -27,6 +28,27 @@ export function personnelFormHtml({input:v,employee:e,company:c}:{input:Personne
     <div class="date-center">${v.formDate?ymdKo(v.formDate):date()}</div>
     <p style="text-align:right;margin-top:28px;font-size:12pt">신청인: ${esc(e?.name)||'　　　　　　　　'}　서명:　　　　　　　　(인)</p>
     <p style="text-align:center;margin-top:30px;font-size:15pt;font-weight:700">${esc(c.name)} 귀중</p>`;
+}
+
+function contractTerminationHtml(v:PersonnelFormInput,e:DocEmployee|null,c:DocCompany,period?:{startDate:Date;endDate:Date|null}|null):string {
+  const content=(s:string)=>esc(s).replace(/\n/g,'<br/>') || '&nbsp;';
+  const periodText=period?`${ymd(period.startDate)} ~ ${period.endDate?ymd(period.endDate):'기간의 정함 없음'}`:'　　　　년　　 월　　 일 ~ 　　　　년　　 월　　 일';
+  return `<div class="company-head"><div class="cbrand">${logoImg(c)}<div class="cname">${esc(c.name)}</div></div></div>
+    <div class="doc-title" style="letter-spacing:0.1em">계약해지 요청서</div>
+    <p style="text-align:center;margin:12px 0 24px">본인은 아래와 같이 위탁계약의 해지를 요청합니다.</p>
+    <table class="kv" style="table-layout:fixed">
+      <tr><th>수탁자 성명</th><td>${esc(e?.name)||blank}</td><th>연락처</th><td>${esc(e?.phone)||blank}</td></tr>
+      <tr><th>위탁자</th><td colspan="3">${esc(c.name)}</td></tr>
+      <tr><th>위탁 업무</th><td colspan="3">${esc(e?.duty || e?.position)||blank}</td></tr>
+      <tr><th>계약 기간</th><td colspan="3">${periodText}</td></tr>
+      <tr><th>해지 희망일</th><td colspan="3">${date(v.effectiveDate)}</td></tr>
+      <tr><th>해지 요청 사유</th><td colspan="3" style="height:100px;overflow-wrap:anywhere">${content(v.reason)}</td></tr>
+      <tr><th>인수인계·정산<br/>협의 요청사항</th><td colspan="3" style="height:100px;overflow-wrap:anywhere">${content(v.handover)}</td></tr>
+    </table>
+    <p class="small" style="margin:20px 0 28px">기존 위탁계약에서 정한 해지 절차에 따라 종료일, 최종 용역대금, 인수인계 및 자료·물품 반환 등 세부사항을 협의하여 확정하고자 합니다.</p>
+    <div class="date-center">작성일: ${v.formDate?ymdKo(v.formDate):date()}</div>
+    <p style="text-align:right;margin:30px 0">요청인: ${esc(e?.name)||'　　　　　　　　'}　(서명)</p>
+    <p style="text-align:center;font-size:15pt;font-weight:700">${esc(c.name)} 귀중</p>`;
 }
 
 /** 사용자가 제공한 「6.1 사직서.pdf」의 항목·문구·서명란을 재현한다. */

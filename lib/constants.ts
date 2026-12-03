@@ -187,6 +187,7 @@ export const DOCUMENT_TYPE_LABEL: Record<string, string> = {
   CERT_RELEASE: "해촉증명서",
   CERT_RETIREMENT: "퇴직증명서",
   FORM_RESIGNATION:'사직서',
+  FORM_CONTRACT_TERMINATION:'계약해지 요청서',
   FORM_LEAVE_REQUEST:'휴직신청서',
   FORM_RETURN_REQUEST:'복직신청서',
   CERT_INCOME: "소득금액증명",

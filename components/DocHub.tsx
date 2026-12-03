@@ -13,6 +13,7 @@ interface Emp {
   active:boolean;
   incomeType:string;
   resignDate:string|null;
+  contractor:boolean;
   /** 3.3%(사업소득)로 진행하는 근로계약자 — 사업소득세 신청 확인서는 이쪽에만 발급된다(위탁계약자 제외) */
   bizConfirm?: boolean;
 }

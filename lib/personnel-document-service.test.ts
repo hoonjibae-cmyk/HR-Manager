@@ -38,4 +38,22 @@ describe('인사서류 발급 서비스',()=>{
     m.find.mockResolvedValue(null);await expect(service.genPersonnelForm(personnelFormSchema.parse({kind:'RESIGNATION',employeeId:99}))).rejects.toThrow('직원을 찾지');
     expect(m.pdf).not.toHaveBeenCalled();
   });
+  it('위탁계약자가 사직서를 요청해도 실제 출력과 이력은 계약해지 요청서로 전환한다',async()=>{
+    m.find.mockResolvedValue({...employee,payScheme:'RATIO',ratioEmployee:false});
+    const result=await service.genPersonnelForm(personnelFormSchema.parse({kind:'RESIGNATION',employeeId:1,resignationReasons:['개인사유']}));
+    expect(result.filename).toBe('계약해지 요청서_가상 직원.pdf');
+    const html=m.pdf.mock.calls[0][0];expect(html).toContain('개인사유');expect(html).not.toContain('사직서');
+    expect(m.create.mock.calls[0][0].data.type).toBe('FORM_CONTRACT_TERMINATION');expect(m.update).not.toHaveBeenCalled();
+  });
+  it('3.3% 근로계약은 기존 사직서를 유지하고 해지 요청서로 강제 발급할 수 없다',async()=>{
+    const result=await service.genPersonnelForm(personnelFormSchema.parse({kind:'RESIGNATION',employeeId:1}));
+    expect(result.filename).toBe('사직서_가상 직원.pdf');
+    await expect(service.genPersonnelForm(personnelFormSchema.parse({kind:'CONTRACT_TERMINATION',employeeId:1}))).rejects.toThrow('근로계약자');
+  });
+  it('계약 종류와 기간은 직원 카드 대신 등록된 실제 계약에서 읽는다',async()=>{
+    m.find.mockResolvedValue({...employee,contracts:[{id:77,startDate:new Date('2026-01-01'),endDate:new Date('2026-12-31'),templateKey:'HOURLY',status:'SIGNED',isContractor:true,ratioEmployee:false}]});
+    const result=await service.genPersonnelForm(personnelFormSchema.parse({kind:'CONTRACT_TERMINATION',employeeId:1}));
+    expect(result.filename).toContain('계약해지 요청서');expect(m.pdf.mock.calls[0][0]).toContain('2026.01.01 ~ 2026.12.31');
+    expect(JSON.parse(m.create.mock.calls[0][0].data.meta).sourceContractId).toBe(77);
+  });
 });

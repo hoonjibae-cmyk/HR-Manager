@@ -16,6 +16,7 @@ import { PROBATION_MONTHS } from "./probation";
 import { certificateBlockReason,PERSONNEL_FORM_LABEL,type CertificateType,type PersonnelFormInput } from './personnel-forms';
 import { personnelFormHtml } from './documents-personnel';
 import { kstTodayYmd } from './format';
+import { personnelFormContract,personnelContractSelect } from './personnel-form-contract';
 import { incentiveRosterFor, rosterToStudents } from "./payroll-service";
 import { employeesWithMonthTerms, displayContract, withContractTerms } from "./contracts";
 import {
@@ -260,13 +261,17 @@ export async function genCertificate(
 }
 
 export async function genPersonnelForm(input:PersonnelFormInput) {
-  const emp=input.employeeId?await prisma.employee.findUnique({where:{id:input.employeeId}}):null;
+  const emp=input.employeeId?await prisma.employee.findUnique({where:{id:input.employeeId},include:{contracts:{where:{status:{not:'DRAFT'}},select:personnelContractSelect}}}):null;
   if(input.employeeId && !emp)throw new Error('직원을 찾지 못했습니다.');
-  const company=await getCompany(),label=PERSONNEL_FORM_LABEL[input.kind];
-  const pdf=await htmlToPdf(personnelFormHtml({input,employee:emp?empToDoc(emp):null,company}));
+  const context=emp?personnelFormContract(emp):null;
+  if(input.kind==='CONTRACT_TERMINATION' && context && !context.contractor)throw new Error('선택한 직원은 근로계약자입니다. 사직서 양식을 선택해 주세요.');
+  const converted=input.kind==='RESIGNATION' && context?.contractor;
+  const resolved:PersonnelFormInput=converted?{...input,kind:'CONTRACT_TERMINATION',reason:[...input.resignationReasons.filter(r=>r!=='기타'),input.reason].filter(Boolean).join(' · ')}:input;
+  const company=await getCompany(),label=PERSONNEL_FORM_LABEL[resolved.kind];
+  const pdf=await htmlToPdf(personnelFormHtml({input:resolved,employee:emp?empToDoc({...emp,...context?.terms}):null,company,contractPeriod:context?.period}));
   const filename=`${label}_${emp?.name || '빈양식'}.pdf`;
   const path=await save(pdf,filename);
-  await record(emp?.id ?? null,`FORM_${input.kind}`,`${label} - ${emp?.name || '빈 양식'}`,path,input);
+  await record(emp?.id ?? null,`FORM_${resolved.kind}`,`${label} - ${emp?.name || '빈 양식'}`,path,{...resolved,sourceContractId:context?.contractId ?? null});
   return {pdf,filename};
 }
 
