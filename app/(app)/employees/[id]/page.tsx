@@ -4,6 +4,7 @@ import { prisma } from "@/lib/db";
 import { leaveSummaryFor } from "@/lib/repo";
 import { PageHeader, Pill } from "@/components/ui";
 import DocButton from "@/components/DocButton";
+import {terminationCertificateType,certificateBlockReason} from '@/lib/personnel-forms';
 import NewContractForm from "@/components/NewContractForm";
 import ContractEditForm from "@/components/ContractEditForm";
 import {
@@ -94,6 +95,8 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
   // 보수조건은 계약이 정한다 — 카드는 '오늘 시점 지배 계약' 을 비추는 읽기 전용 뷰
   const now = new Date();
   const todayYmd = kstTodayYmd(now); // 수습 중 판정 — 계약 날짜와 같은 YYYY-MM-DD 로 비교한다
+  const terminationType=terminationCertificateType(emp,todayYmd);
+  const terminationBlock=terminationType?certificateBlockReason(emp,terminationType,todayYmd):null;
   const gov = governingContract(emp.contracts, now);
   // 보수 카드에 보여 줄 계약 — 지배 계약, **입사 전이면(시작한 계약이 없으면) 가장 먼저 시작할 계약**.
   // 직원 목록과 같은 규칙이다(`displayContract` — 표시 전용). 입사 전에는 카드가 계약을 따라가지 않아
@@ -839,16 +842,17 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
             <div className="flex flex-col gap-2">
               <DocButton endpoint="/api/documents/cert" body={{ employeeId: id, type: "CERT_EMPLOYMENT" }} label="재직증명서" promptPurpose />
               <DocButton endpoint="/api/documents/cert" body={{ employeeId: id, type: "CERT_CAREER" }} label="경력증명서" promptPurpose />
-              {/* 해촉증명서는 위탁계약(프리랜서) 전용 — 근로자에게 보이면 잘못 발급된다.
-                  서버(genCertificate)도 같은 판정으로 다시 막는다. */}
-              {isContractorContract(emp) && (
+              {terminationType && (
                 <DocButton
                   endpoint="/api/documents/cert"
-                  body={{ employeeId: id, type: "CERT_RELEASE" }}
-                  label="해촉증명서"
+                  body={{ employeeId: id, type: terminationType }}
+                  label={terminationType==='CERT_RELEASE'?'해촉증명서':'퇴직증명서'}
+                  disabled={!!terminationBlock}
                   promptPurpose
                 />
               )}
+              {terminationBlock && <p className="text-xs text-amber-700">{terminationBlock}</p>}
+              <Link href={`/documents?employeeId=${id}`} className="btn-outline text-center">인사서류 양식 출력</Link>
             </div>
           </div>
 

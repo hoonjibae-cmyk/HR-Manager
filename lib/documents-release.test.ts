@@ -53,8 +53,8 @@ describe("해촉증명서", () => {
     expect(certReleaseHtml({ employee: emp(), company: company() })).toContain("900101-1234567");
   });
 
-  it("해촉 사유 기본값은 '계약기간 만료', 지정하면 그대로", () => {
-    expect(certReleaseHtml({ employee: emp(), company: company() })).toContain("계약기간 만료");
+  it("해촉 사유를 지정한 경우에만 적고 사유를 임의로 만들지 않는다", () => {
+    expect(certReleaseHtml({ employee: emp(), company: company() })).not.toContain("계약기간 만료");
     expect(
       certReleaseHtml({ employee: emp(), company: company(), reason: "당사자 합의 해지" })
     ).toContain("당사자 합의 해지");

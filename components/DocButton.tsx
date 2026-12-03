@@ -15,12 +15,14 @@ export default function DocButton({
   label,
   className = "btn-outline",
   promptPurpose,
+  disabled=false,
 }: {
   endpoint: string;
   body: Record<string, any>;
   label: string;
   className?: string;
   promptPurpose?: boolean;
+  disabled?:boolean;
 }) {
   const [loading, setLoading] = useState(false);
 
@@ -64,7 +66,7 @@ export default function DocButton({
   }
 
   return (
-    <button className={className} onClick={run} disabled={loading}>
+    <button type="button" className={className} onClick={run} disabled={loading || disabled}>
       {loading ? "생성 중…" : label}
     </button>
   );

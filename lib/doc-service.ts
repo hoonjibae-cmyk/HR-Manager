@@ -7,12 +7,15 @@ import {
   certEmploymentHtml,
   certCareerHtml,
   certReleaseHtml,
+  certRetirementHtml,
   type DocPayroll,
 } from "./documents-pay";
 import { getCompany, empToDoc, contractToDoc } from "./repo";
 import { docPolicyFor, documentBlockReason } from "./departments";
 import { PROBATION_MONTHS } from "./probation";
-import { isContractorContract } from "./constants";
+import { certificateBlockReason,PERSONNEL_FORM_LABEL,type CertificateType,type PersonnelFormInput } from './personnel-forms';
+import { personnelFormHtml } from './documents-personnel';
+import { kstTodayYmd } from './format';
 import { incentiveRosterFor, rosterToStudents } from "./payroll-service";
 import { employeesWithMonthTerms, displayContract, withContractTerms } from "./contracts";
 import {
@@ -220,52 +223,51 @@ export async function genPayslipEmails(payrollId:number) {
   return {groups:output,recordHash,sourceHash};
 }
 
-/** 증명서 (재직/경력/해촉) */
+/** 증명서 (재직/경력/퇴직/해촉) */
 export async function genCertificate(
   employeeId: number,
-  type: "CERT_EMPLOYMENT" | "CERT_CAREER" | "CERT_RELEASE",
+  type: CertificateType,
   opts: { purpose?: string; reason?: string } = {}
 ) {
   const emp = await prisma.employee.findUnique({ where: { id: employeeId } });
   if (!emp) throw new Error("직원 없음");
 
-  // 해촉증명서는 **위탁계약(프리랜서) 전용**이다 — '해촉' 은 위촉 관계를 끝냈다는 말이라
-  // 근로자에게 발급하면 사실과 다른 문서가 되고, 반대로 회사가 근로자를 위탁으로 취급했다는
-  // 기록이 되어 근로자성 다툼의 빌미가 된다(은행 이체 표시를 위탁 여부로 가르는 것과 같은 이유).
-  // 계약이 끝난 사실의 증명이므로 해촉일(퇴사일)도 있어야 한다.
-  if (type === "CERT_RELEASE") {
-    if (!isContractorContract(emp))
-      throw new Error(
-        `${emp.name}님은 위탁계약(프리랜서)이 아닙니다 — 해촉증명서는 위탁계약 종료에만 발급합니다. ` +
-          `근로자는 재직증명서(퇴직 표기) 또는 경력증명서를 발급하세요.`
-      );
-    if (!emp.resignDate)
-      throw new Error(
-        `${emp.name}님의 퇴사(해촉)일이 입력되어 있지 않습니다 — 계약이 끝난 사실을 증명하는 문서라 ` +
-          `직원 정보에 퇴사일을 먼저 넣어야 합니다.`
-      );
-  }
+  const blocked=certificateBlockReason(emp,type);
+  if(blocked)throw new Error(blocked);
 
   const company = await getCompany();
-  const serial = `${new Date().getFullYear()}-${String(emp.id).padStart(4, "0")}`;
+  const serial = `${kstTodayYmd().slice(0,4)}-${String(emp.id).padStart(4, "0")}`;
+  const issueDate=new Date(`${kstTodayYmd()}T00:00:00Z`);
   const html =
     type === "CERT_EMPLOYMENT"
-      ? certEmploymentHtml({ employee: empToDoc(emp), company, purpose: opts.purpose, serial })
+      ? certEmploymentHtml({ employee: empToDoc(emp), company, purpose: opts.purpose, serial,issueDate })
       : type === "CERT_CAREER"
-        ? certCareerHtml({ employee: empToDoc(emp), company, purpose: opts.purpose, serial })
-        : certReleaseHtml({
+        ? certCareerHtml({ employee: empToDoc(emp), company, purpose: opts.purpose, serial,issueDate })
+        : type==='CERT_RETIREMENT'?certRetirementHtml({employee:empToDoc(emp),company,purpose:opts.purpose,serial,issueDate}):certReleaseHtml({
             employee: empToDoc(emp),
             company,
             purpose: opts.purpose,
             reason: opts.reason,
             serial,
+            issueDate,
           });
   const pdf = await htmlToPdf(html);
   const label =
-    type === "CERT_EMPLOYMENT" ? "재직증명서" : type === "CERT_CAREER" ? "경력증명서" : "해촉증명서";
+    type === "CERT_EMPLOYMENT" ? "재직증명서" : type === "CERT_CAREER" ? "경력증명서" : type==='CERT_RETIREMENT'?'퇴직증명서':"해촉증명서";
   const path = await save(pdf, `${label}_${emp.name}.pdf`);
   await record(emp.id, type, `${label} - ${emp.name}`, path, opts);
   return { pdf, filename: `${label}_${emp.name}.pdf` };
+}
+
+export async function genPersonnelForm(input:PersonnelFormInput) {
+  const emp=input.employeeId?await prisma.employee.findUnique({where:{id:input.employeeId}}):null;
+  if(input.employeeId && !emp)throw new Error('직원을 찾지 못했습니다.');
+  const company=await getCompany(),label=PERSONNEL_FORM_LABEL[input.kind];
+  const pdf=await htmlToPdf(personnelFormHtml({input,employee:emp?empToDoc(emp):null,company}));
+  const filename=`${label}_${emp?.name || '빈양식'}.pdf`;
+  const path=await save(pdf,filename);
+  await record(emp?.id ?? null,`FORM_${input.kind}`,`${label} - ${emp?.name || '빈 양식'}`,path,input);
+  return {pdf,filename};
 }
 
 /**
@@ -329,6 +331,8 @@ export function pdfResponse(pdf: Buffer, filename: string): Response {
     headers: {
       "Content-Type": "application/pdf",
       "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(filename)}`,
+      "Cache-Control":"private, no-store",
+      "X-Content-Type-Options":"nosniff",
     },
   });
 }

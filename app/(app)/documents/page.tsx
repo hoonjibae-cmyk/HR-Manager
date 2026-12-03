@@ -1,19 +1,19 @@
 import { prisma } from "@/lib/db";
 import { PageHeader, Pill } from "@/components/ui";
 import DocHub from "@/components/DocHub";
-import { DOCUMENT_TYPE_LABEL, isContractorContract } from "@/lib/constants";
+import { DOCUMENT_TYPE_LABEL } from "@/lib/constants";
 import { bizIncomeConfirmApplies } from "@/lib/insured-wage";
-import { ymd } from "@/lib/format";
+import { ymd,kstTodayYmd } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
-export default async function DocumentsPage() {
+export default async function DocumentsPage({searchParams}:{searchParams:{employeeId?:string}}) {
   const [employees, docs] = await Promise.all([
-    prisma.employee.findMany({ where: { active: true }, orderBy: { empNo: "asc" } }),
+    prisma.employee.findMany({orderBy:[{active:'desc'},{empNo:'asc'}],select:{id:true,name:true,department:true,position:true,active:true,resignDate:true,incomeType:true,payScheme:true,isContractor:true,ratioEmployee:true}}),
     prisma.document.findMany({
       orderBy: { createdAt: "desc" },
       take: 30,
-      include: { employee: true },
+      include: { employee:{select:{name:true}} },
     }),
   ]);
 
@@ -21,17 +21,21 @@ export default async function DocumentsPage() {
     <div>
       <PageHeader
         title="문서 발급"
-        desc="근로계약서·서약서·동의서·증명서를 PDF로 발급합니다. 급여명세서는 급여 산정 화면에서 발급/발송합니다."
+        desc="사직서·휴직신청서·복직신청서 양식을 출력하고 재직·경력·퇴직·해촉증명서를 PDF로 발급합니다."
       />
 
       <div className="mb-6">
         <DocHub
+          today={kstTodayYmd()}
+          initialEmployeeId={searchParams.employeeId}
           employees={employees.map((e) => ({
             id: e.id,
             name: e.name,
             department: e.department,
             position: e.position,
-            contractor: isContractorContract(e),
+            active:e.active,
+            incomeType:e.incomeType,
+            resignDate:e.resignDate?.toISOString() ?? null,
             bizConfirm: bizIncomeConfirmApplies(e),
           }))}
         />

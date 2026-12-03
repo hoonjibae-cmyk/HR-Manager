@@ -2,58 +2,64 @@
 
 import { useState } from "react";
 import DocButton from "@/components/DocButton";
+import PersonnelForms from './PersonnelForms';
+import { isFormerEmployee,terminationCertificateType,certificateBlockReason } from '@/lib/personnel-forms';
 
 interface Emp {
   id: number;
   name: string;
   department: string | null;
   position: string | null;
-  /** 위탁계약(프리랜서) — 해촉증명서는 이쪽에만 발급된다 */
-  contractor?: boolean;
+  active:boolean;
+  incomeType:string;
+  resignDate:string|null;
   /** 3.3%(사업소득)로 진행하는 근로계약자 — 사업소득세 신청 확인서는 이쪽에만 발급된다(위탁계약자 제외) */
   bizConfirm?: boolean;
 }
 
-export default function DocHub({ employees }: { employees: Emp[] }) {
-  const [empId, setEmpId] = useState<string>("");
+export default function DocHub({ employees,today,initialEmployeeId='' }: { employees: Emp[];today:string;initialEmployeeId?:string }) {
+  const [empId, setEmpId] = useState<string>(employees.some(e=>String(e.id)===initialEmployeeId)?initialEmployeeId:'');
+  const [scope,setScope]=useState('all');
   const selected = employees.find((e) => String(e.id) === empId);
+  const former=selected?isFormerEmployee(selected,today):false;
+  const termination=selected?terminationCertificateType(selected,today):null;
+  const block=selected && termination?certificateBlockReason(selected,termination,today):null;
 
   return (
     <div className="card p-5">
-      <h2 className="font-bold text-slate-800 mb-4">문서 발급</h2>
-      <div className="mb-4 max-w-xs">
-        <label className="label">직원 선택</label>
-        <select className="input" value={empId} onChange={(e) => setEmpId(e.target.value)}>
+      <h2 className="font-bold text-slate-800 mb-4">인사서류·증명서 발급</h2>
+      <div className="mb-4 flex flex-wrap gap-3">
+        <label className="label" htmlFor="doc-employee-scope">직원 구분<select id="doc-employee-scope" className="input mt-1" value={scope} onChange={e=>{setScope(e.target.value);setEmpId('');}}><option value="all">전체</option><option value="current">재직</option><option value="former">퇴직</option></select></label>
+        <label className="label min-w-0 flex-1" htmlFor="doc-employee">직원 선택<select id="doc-employee" className="input mt-1" value={empId} onChange={(e) => setEmpId(e.target.value)}>
           <option value="">직원을 선택하세요</option>
-          {employees.map((e) => (
+          {employees.filter(e=>scope==='all' || isFormerEmployee(e,today)===(scope==='former')).map((e) => (
             <option key={e.id} value={e.id}>
-              {e.name} · {e.department} {e.position}
+              {e.name} · {e.department} {e.position} · {isFormerEmployee(e,today)?'퇴직':'재직'}{e.incomeType==='FREELANCE'?' · 3.3%':''}
             </option>
           ))}
-        </select>
+        </select></label>
       </div>
+      <PersonnelForms key={selected?.id ?? 'blank'} employee={selected} today={today}/>
 
       {selected ? (
-        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <DocCard title="신규입사 패키지" desc="근로계약서 + 복무서약서 + 개인정보동의서 + 임금공제동의서">
+        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 mt-5">
+          {!former && <DocCard title="신규입사 패키지" desc="근로계약서 + 복무서약서 + 개인정보동의서 + 임금공제동의서">
             <DocButton endpoint="/api/documents/newhire" body={{ employeeId: selected.id }} label="발급" className="btn-primary w-full" />
-          </DocCard>
+          </DocCard>}
           <DocCard title="재직증명서" desc="용도 입력 후 발급">
             <DocButton endpoint="/api/documents/cert" body={{ employeeId: selected.id, type: "CERT_EMPLOYMENT" }} label="발급" className="btn-outline w-full" promptPurpose />
           </DocCard>
           <DocCard title="경력증명서" desc="근무이력 증명">
             <DocButton endpoint="/api/documents/cert" body={{ employeeId: selected.id, type: "CERT_CAREER" }} label="발급" className="btn-outline w-full" promptPurpose />
           </DocCard>
-          {/* 해촉증명서는 위탁계약(프리랜서) 전용 — 근로자에게 보이면 잘못 발급된다.
-              서버도 같은 판정으로 다시 막는다(위탁이 아니거나 퇴사일이 없으면 거부). */}
-          {selected.contractor && (
-            <DocCard title="해촉증명서" desc="위탁계약 종료 증명 — 퇴사(해촉)일 입력 후 발급">
-              <DocButton endpoint="/api/documents/cert" body={{ employeeId: selected.id, type: "CERT_RELEASE" }} label="발급" className="btn-outline w-full" promptPurpose />
+          {termination && (
+            <DocCard title={termination==='CERT_RELEASE'?'해촉증명서':'퇴직증명서'} desc={block || (termination==='CERT_RELEASE'?'3.3% 사업소득 계약 종료 증명':'근로소득 계약 퇴직 증명')}>
+              <DocButton endpoint="/api/documents/cert" body={{ employeeId: selected.id, type: termination }} label="발급" disabled={!!block} className="btn-outline w-full" promptPurpose />
             </DocCard>
           )}
           {/* 사업소득세(3.3%) 신청 확인서 — 3.3% 로 진행하는 근로계약자 전용(위탁계약 강사 제외).
               서버도 같은 판정(bizIncomeConfirmApplies)으로 다시 막는다 */}
-          {selected.bizConfirm && (
+          {selected.bizConfirm && !former && (
             <DocCard title="3.3% 확인서 (계약 중 재확인)" desc="사업소득세(3.3%) 원천징수가 본인의 요청임을 계약 중간에 다시 확인">
               <DocButton
                 endpoint="/api/documents/biz-income-confirm"
@@ -68,7 +74,7 @@ export default function DocHub({ employees }: { employees: Emp[] }) {
           </DocCard>
         </div>
       ) : (
-        <p className="text-sm text-slate-400 py-6 text-center">직원을 선택하면 발급 가능한 문서가 표시됩니다.</p>
+        <p className="text-sm text-slate-400 py-6 text-center">직원을 선택하면 해당 직원의 증명서와 계약서 발급 메뉴가 표시됩니다.</p>
       )}
     </div>
   );

@@ -16,6 +16,7 @@ const nextConfig = {
       "/api/documents/newhire": ["./node_modules/@sparticuz/chromium/bin/**"],
       "/api/documents/contract": ["./node_modules/@sparticuz/chromium/bin/**"],
       "/api/documents/cert": ["./node_modules/@sparticuz/chromium/bin/**"],
+      "/api/documents/personnel-form": ["./node_modules/@sparticuz/chromium/bin/**"],
       // 사업소득세(3.3%) 신청 확인서 — genBizIncomeConfirm() 이 htmlToPdf 를 부른다
       "/api/documents/biz-income-confirm": ["./node_modules/@sparticuz/chromium/bin/**"],
       "/api/portal/self-service/certificate": ["./node_modules/@sparticuz/chromium/bin/**"],
