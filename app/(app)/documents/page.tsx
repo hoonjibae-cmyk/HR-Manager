@@ -2,7 +2,7 @@ import { prisma } from "@/lib/db";
 import { PageHeader, Pill } from "@/components/ui";
 import DocHub from "@/components/DocHub";
 import { DOCUMENT_TYPE_LABEL } from "@/lib/constants";
-import { bizIncomeConfirmApplies } from "@/lib/insured-wage";
+import { bizIncomeConfirmApplies, bizIncomeFinalBlock } from "@/lib/insured-wage";
 import { ymd,kstTodayYmd } from "@/lib/format";
 import { personnelFormContract,personnelContractSelect } from '@/lib/personnel-form-contract';
 
@@ -11,7 +11,7 @@ export const dynamic = "force-dynamic";
 export default async function DocumentsPage({searchParams}:{searchParams:{employeeId?:string}}) {
   const today=kstTodayYmd();
   const [employees, docs] = await Promise.all([
-    prisma.employee.findMany({orderBy:[{active:'desc'},{empNo:'asc'}],select:{id:true,name:true,department:true,position:true,active:true,resignDate:true,incomeType:true,payScheme:true,isContractor:true,ratioEmployee:true,contracts:{where:{status:{not:'DRAFT'}},select:personnelContractSelect}}}),
+    prisma.employee.findMany({orderBy:[{active:'desc'},{empNo:'asc'}],select:{id:true,name:true,department:true,position:true,active:true,hireDate:true,resignDate:true,incomeType:true,payScheme:true,isContractor:true,ratioEmployee:true,contracts:{where:{status:{not:'DRAFT'}},select:{...personnelContractSelect,incomeType:true}}}}),
     prisma.document.findMany({
       orderBy: { createdAt: "desc" },
       take: 30,
@@ -30,17 +30,27 @@ export default async function DocumentsPage({searchParams}:{searchParams:{employ
         <DocHub
           today={today}
           initialEmployeeId={searchParams.employeeId}
-          employees={employees.map((e) => ({
-            id: e.id,
-            name: e.name,
-            department: e.department,
-            position: e.position,
-            active:e.active,
-            incomeType:e.incomeType,
-            resignDate:e.resignDate?.toISOString() ?? null,
-            contractor:personnelFormContract(e,today).contractor,
-            bizConfirm: bizIncomeConfirmApplies(e),
-          }))}
+          employees={employees.map((e) => {
+            // 퇴사(예정)일 무렵의 계약(퇴직자는 마지막 계약, 퇴사 예정자는 지금 계약) — 계약 종료 시 확인서의 판정 기준.
+            // 서버(genBizIncomeConfirm)·직원 상세와 같은 기준일이다(bizIncomeFinalAsOf).
+            const ctx = personnelFormContract(e, today);
+            const atDeparture = e.contracts.find((c) => c.id === ctx.contractId);
+            return {
+              id: e.id,
+              name: e.name,
+              department: e.department,
+              position: e.position,
+              active: e.active,
+              incomeType: e.incomeType,
+              resignDate: e.resignDate?.toISOString() ?? null,
+              contractor: ctx.contractor,
+              bizConfirm: bizIncomeConfirmApplies(e),
+              // 계약 종료 시 3.3% 확인서 — 퇴사(예정)일이 정해진 3.3% 근로계약자만(v1.76.0)
+              bizFinal:
+                !bizIncomeFinalBlock(e) &&
+                bizIncomeConfirmApplies({ ...ctx.terms, incomeType: atDeparture?.incomeType ?? e.incomeType }),
+            };
+          })}
         />
       </div>
 

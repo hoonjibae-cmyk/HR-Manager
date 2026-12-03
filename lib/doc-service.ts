@@ -2,7 +2,7 @@ import { prisma } from "./db";
 import { htmlToPdf, htmlPagesToPdf, htmlDocumentsToPdfs, mergePdfs, docGroupsToPdf, type PdfOptions } from "./pdf";
 import { buildPayslipDocumentGroups,payslipAttachmentPlan,payslipRecordHash,payslipSourceHash } from './payslip-documents';
 import {nonCompeteHistory} from './non-compete-statement';
-import { newHirePackageGroups, contractGroups, confirmBusinessIncomeHtml } from "./documents";
+import { newHirePackageGroups, contractGroups, confirmBusinessIncomeHtml, contractDocTitle } from "./documents";
 import {
   certEmploymentHtml,
   certCareerHtml,
@@ -21,8 +21,11 @@ import { incentiveRosterFor, rosterToStudents } from "./payroll-service";
 import { employeesWithMonthTerms, displayContract, withContractTerms } from "./contracts";
 import {
   BIZ_INCOME_CONFIRM_LABEL,
+  BIZ_INCOME_CONFIRM_DOC_TYPE,
   BIZ_INCOME_CONFIRM_CONTRACTOR_MESSAGE,
   bizIncomeConfirmApplies,
+  bizIncomeFinalAsOf,
+  bizIncomeFinalBlock,
   insuredWageApplies,
   type BizIncomeConfirmVariant,
 } from "./insured-wage";
@@ -145,22 +148,26 @@ export async function genContract(contractId: number) {
   });
   if (!ct) throw new Error("계약 없음");
   const company = await getCompany();
+  const employee = empToDoc(ct.employee);
+  const contract = contractToDoc(ct);
   // 인센티브 계약은 별지 「인센티브 산정 계약서」가 함께 붙는다 — 본문+별지가 한 건의 계약이라
   // 장 경계에 간인을 찍고 쪽번호를 단다. 함께 나가는 확인서(퇴직유보금·개인사업자 지위)는
   // 을이 혼자 내는 별개 서류라 다른 묶음으로 빠지고, 거기엔 이니셜란·쪽번호가 붙지 않는다.
   const pdf = await docGroupsToPdf(
     contractGroups({
-      employee: empToDoc(ct.employee),
-      contract: contractToDoc(ct),
+      employee,
+      contract,
       company,
       bilateralOpts: bilateralPdfOpts(company),
     })
   );
-  const path = await save(pdf, `근로계약서_${ct.employee.name}.pdf`);
+  // 파일 이름은 실제로 나가는 서식으로 — 근로계약서 / 강의위탁계약서 / 위탁용역업무계약서(v1.76.0)
+  const filename = `${contractDocTitle(contract, employee)}_${ct.employee.name}.pdf`;
+  const path = await save(pdf, filename);
   await record(ct.employeeId, "CONTRACT", `계약서 - ${ct.employee.name}`, path, {
     contractId,
   });
-  return { pdf, filename: `근로계약서_${ct.employee.name}.pdf` };
+  return { pdf, filename };
 }
 
 async function payslipContent(payrollId: number) {
@@ -293,7 +300,14 @@ export async function genBizIncomeConfirm(employeeId: number, variant: BizIncome
     },
   });
   if (!emp) throw new Error("직원 없음");
-  const shown = displayContract(emp.contracts, new Date()).contract;
+  // 계약 종료 시 확인서(v1.76.0) — 퇴사(예정)일이 정해진 직원에게만. 화면도 그때만 버튼을 연다(같은 함수).
+  if (variant === "FINAL") {
+    const blocked = bizIncomeFinalBlock(emp);
+    if (blocked) throw new Error(blocked);
+  }
+  // 어느 계약으로 보는가 — 계약 종료 시는 퇴사(예정)일과 오늘 중 이른 날의 계약(퇴직자는 마지막 계약), 그 밖은 오늘
+  const asOf = variant === "FINAL" && emp.resignDate ? bizIncomeFinalAsOf(emp.resignDate, new Date()) : new Date();
+  const shown = displayContract(emp.contracts, asOf).contract;
   // 그 계약의 조건을 덮어씌운 사본 — 계약이 없으면 카드 그대로
   const cur = shown ? withContractTerms(emp, [shown] as any, shown.startDate) : emp;
   if (cur.incomeType !== "FREELANCE")
@@ -321,13 +335,12 @@ export async function genBizIncomeConfirm(employeeId: number, variant: BizIncome
   const pdf = await htmlToPdf(html, { fitPages: 1 });
   const label = BIZ_INCOME_CONFIRM_LABEL[variant];
   const path = await save(pdf, `${label}_${emp.name}.pdf`);
-  await record(
-    emp.id,
-    variant === "RECONFIRM" ? "CONFIRM_BIZ_INCOME_RE" : "CONFIRM_BIZ_INCOME",
-    `${label} - ${emp.name}`,
-    path,
-    { variant, contractId: shown?.id ?? null, insuredHourlyWage }
-  );
+  await record(emp.id, BIZ_INCOME_CONFIRM_DOC_TYPE[variant], `${label} - ${emp.name}`, path, {
+    variant,
+    contractId: shown?.id ?? null,
+    insuredHourlyWage,
+    ...(variant === "FINAL" ? { resignDate: emp.resignDate } : {}),
+  });
   return { pdf, filename: `${label}_${emp.name}.pdf` };
 }
 

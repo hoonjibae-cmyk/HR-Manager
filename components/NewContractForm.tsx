@@ -29,6 +29,7 @@ import {
   INSURED_WAGE_REQUIRED_MESSAGE,
 } from "@/lib/insured-wage";
 import { PROBATION_MONTHS, probationTimeline } from "@/lib/probation";
+import { renewalContractorDefault, contractorIncomeType } from "@/lib/service-contract";
 
 /** 계약 단계별 수습 기본값 — 신규(단기/파트)만 수습 포함, 갱신·정규는 제외 */
 function defaultProbation(stage: string): boolean {
@@ -80,12 +81,23 @@ export default function NewContractForm({ emp }: { emp: EmpSnapshot }) {
   const [err, setErr] = useState("");
 
   const today = new Date().toISOString().slice(0, 10);
+  // 위탁 체크칸의 기본값 — 지금 계약이 위탁이면 잇고, **조교팀의 3.3% 시급제 근로계약이면 위탁으로 권한다**
+  // (v1.76.0 — 「앞으로 신규 계약하는 조교팀 계약은 위탁용역업무계약서」). 4대보험으로 바꾼 조교는 되돌리지 않는다.
+  const contractorFor = (payScheme: string) =>
+    renewalContractorDefault({
+      department: emp.department,
+      payScheme,
+      incomeType: emp.incomeType,
+      isContractor: emp.isContractor,
+    });
+  const initialContractor = contractorFor(emp.payScheme);
   const [f, setF] = useState({
     stage: "RENEWAL_1",
     startDate: today,
     endDate: "",
     isProbation: defaultProbation("RENEWAL_1"),
-    incomeType: emp.incomeType,
+    // 위탁이면 3.3% 가 전제다(서버도 같은 함수로 맞춘다)
+    incomeType: contractorIncomeType({ payScheme: emp.payScheme, isContractor: initialContractor, incomeType: emp.incomeType }),
     payScheme: emp.payScheme,
     baseWage: emp.baseWage,
     positionAllow: emp.positionAllow,
@@ -99,7 +111,9 @@ export default function NewContractForm({ emp }: { emp: EmpSnapshot }) {
     incCountMethod: "SNAPSHOT15",
     ratioPercent: emp.ratioPercent != null ? emp.ratioPercent * 100 : "",
     ratioMinGuarantee: emp.ratioMinGuarantee ?? "",
-    isContractor: !!emp.isContractor,
+    isContractor: initialContractor,
+    // 지금 위탁 값이 기본값인가 — 급여형태를 바꾸면 기본값을 다시 정하고, 손으로 고르면 내린다
+    contractorAuto: true,
     ratioEmployee: !!emp.ratioEmployee,
     ratioWageCap: (emp.ratioWageCap ?? "") as number | "",
     fixedBaseHours: emp.fixedBaseHours ?? "",
@@ -118,13 +132,16 @@ export default function NewContractForm({ emp }: { emp: EmpSnapshot }) {
   });
   const set = (k: string, v: any) => setF((p) => ({ ...p, [k]: v }));
 
-  // 수습 종료일·본채용 거부 예고 기한 — 개월은 보내지 않아 서버도 같은 현행 기본값을 쓴다
-  const probation = f.isProbation ? probationTimeline(f.startDate, PROBATION_MONTHS) : null;
-
   // 경업금지 보상금 — 월급제·인센티브 근로계약만. 교수부는 필수(서버도 같은 함수로 다시 막는다)
   // 완전비율제는 계약 형태(위탁/근로)로, 그 밖은 위탁 체크칸으로 위탁 여부가 정해진다
   const ratioWorker = f.payScheme === "RATIO" && f.ratioEmployee;
   const contractorNow = f.payScheme === "RATIO" ? !f.ratioEmployee : !!f.isContractor;
+  // 위탁 계약에는 수습이 없다 — 칸을 숨기고 보내지도 않는다(서버도 끈다)
+  const probationOn = f.isProbation && !contractorNow;
+  // 수습 종료일·본채용 거부 예고 기한 — 개월은 보내지 않아 서버도 같은 현행 기본값을 쓴다
+  const probation = probationOn ? probationTimeline(f.startDate, PROBATION_MONTHS) : null;
+  // 근로계약에서 위탁으로 바꾸는 계약 — 조교팀 기본값으로 위탁이 켜졌거나 관리자가 켰다(시급제·월급제)
+  const toContractor = f.payScheme !== "RATIO" && contractorNow && !emp.isContractor;
   const ncShape = { payScheme: f.payScheme, isContractor: contractorNow, ratioEmployee: ratioWorker };
   const ncApplies = nonCompetePayApplies(ncShape);
   const ncRequired = nonCompeteRequired(emp.department, ncShape);
@@ -194,8 +211,8 @@ export default function NewContractForm({ emp }: { emp: EmpSnapshot }) {
         stage: f.stage,
         startDate: f.startDate,
         endDate: f.endDate || null,
-        isProbation: f.isProbation,
-        incomeType: f.incomeType,
+        isProbation: probationOn,
+        incomeType: contractorIncomeType({ payScheme: f.payScheme, isContractor: contractorNow, incomeType: f.incomeType }),
         payScheme: f.payScheme,
         baseWage: f.baseWage,
         positionAllow: f.positionAllow,
@@ -280,12 +297,15 @@ export default function NewContractForm({ emp }: { emp: EmpSnapshot }) {
             onChange={(e) => {
               const v = e.target.value;
               // 완전비율제로 바꾸면 기본인 위탁(사업소득)으로 맞추고, 화면에 칸이 없는 식대·수당을 비운다
-              // (숨은 값이 비율급 위에 얹히지 않게). 근로계약은 아래 '계약 형태' 에서 고른다
-              setF((p) =>
-                v === "RATIO" && p.payScheme !== "RATIO"
-                  ? { ...p, payScheme: v, ratioEmployee: false, incomeType: "FREELANCE", mealAllow: 0, carAllow: 0, positionAllow: 0 }
-                  : { ...p, payScheme: v }
-              );
+              // (숨은 값이 비율급 위에 얹히지 않게). 근로계약은 아래 '계약 형태' 에서 고른다.
+              // 그 밖은 위탁 체크칸의 기본값을 다시 정한다(조교팀 3.3% 시급제 = 위탁 — 손으로 고른 값은 그대로)
+              setF((p) => {
+                if (v === "RATIO" && p.payScheme !== "RATIO")
+                  return { ...p, payScheme: v, ratioEmployee: false, incomeType: "FREELANCE", mealAllow: 0, carAllow: 0, positionAllow: 0 };
+                if (v === "RATIO" || !p.contractorAuto) return { ...p, payScheme: v };
+                const on = contractorFor(v);
+                return { ...p, payScheme: v, isContractor: on, ...(on ? { incomeType: "FREELANCE" } : {}) };
+              });
             }}
           >
             {Object.entries(PAY_SCHEME_LABEL).map(([k, v]) => (
@@ -297,9 +317,9 @@ export default function NewContractForm({ emp }: { emp: EmpSnapshot }) {
         <L label="세무/보험 구분 (4대보험 · 3.3%)">
           <select
             className="input"
-            value={ratioWorker ? "EMPLOYEE" : f.incomeType}
-            // 비율제 근로계약은 4대보험이 전제라 고를 것이 없다(서버도 근로소득으로 맞춘다)
-            disabled={ratioWorker}
+            value={ratioWorker ? "EMPLOYEE" : f.payScheme !== "RATIO" && f.isContractor ? "FREELANCE" : f.incomeType}
+            // 비율제 근로계약은 4대보험이, 시급제·월급제 위탁은 3.3% 가 전제라 고를 것이 없다(서버도 같은 값으로 맞춘다)
+            disabled={ratioWorker || (f.payScheme !== "RATIO" && !!f.isContractor)}
             onChange={(e) => {
               const v = e.target.value;
               // 4대보험 직원은 식대 20만원 포함이 기본 규칙 (전환 시 자동 반영, 수정 가능) — 식대 칸이 보이는
@@ -324,11 +344,15 @@ export default function NewContractForm({ emp }: { emp: EmpSnapshot }) {
         </L>
       </div>
 
-      <label className="flex items-center gap-2">
-        <input type="checkbox" className="w-4 h-4" checked={f.isProbation} onChange={(e) => set("isProbation", e.target.checked)} />
-        <span>수습기간 {PROBATION_MONTHS}개월 조항 포함 <span className="text-slate-400">(신규 계약만 — 갱신·정규 계약서에는 제외)</span></span>
-      </label>
-      {f.isProbation && probation && (
+      {contractorNow ? (
+        <p className="text-xs text-slate-400">위탁계약에는 수습 조항이 없습니다.</p>
+      ) : (
+        <label className="flex items-center gap-2">
+          <input type="checkbox" className="w-4 h-4" checked={f.isProbation} onChange={(e) => set("isProbation", e.target.checked)} />
+          <span>수습기간 {PROBATION_MONTHS}개월 조항 포함 <span className="text-slate-400">(신규 계약만 — 갱신·정규 계약서에는 제외)</span></span>
+        </label>
+      )}
+      {probationOn && probation && (
         <div className="text-xs text-slate-500 -mt-1 ml-6 break-keep space-y-0.5">
           <p>
             수습 종료 <b className="tnum whitespace-nowrap">{probation.endYmd}</b>
@@ -439,7 +463,31 @@ export default function NewContractForm({ emp }: { emp: EmpSnapshot }) {
         <ContractorField
           checked={!!f.isContractor}
           payScheme={f.payScheme}
-          onChange={(v) => set("isContractor", v)}
+          onChange={(v) =>
+            setF((p) => ({
+              ...p,
+              isContractor: v,
+              contractorAuto: false, // 손으로 고른 값 — 급여형태를 바꿔도 되돌리지 않는다
+              ...(v ? { incomeType: "FREELANCE" } : {}),
+            }))
+          }
+          note={
+            toContractor ? (
+              <span className="text-amber-800">
+                {defaultsToFreelance(emp.department) && f.payScheme === "HOURLY" && f.contractorAuto ? (
+                  <>
+                    조교팀의 3.3% 시급제 계약은 <b>이번 계약부터 위탁용역업무계약</b>으로 작성합니다(지금은 근로계약).
+                    근로계약으로 맺으려면 체크를 끄세요.{" "}
+                  </>
+                ) : (
+                  <>지금 근로계약인 직원을 이번 계약부터 위탁으로 바꿉니다. </>
+                )}
+                ⚠ 계약서만 바꾼다고 근로자가 아니게 되지는 않습니다 — 출퇴근 관리·업무 지시·근무시간 통제가 지금과 같으면
+                근로자로 판단될 수 있습니다. 근로계약으로 일한 기간의 퇴직금(1년 이상·주 15시간 이상)·미사용 연차수당은 따로
+                정산해야 할 수 있습니다.
+              </span>
+            ) : undefined
+          }
         />
       )}
       {isMonthly && !f.isContractor && f.payScheme !== "RATIO" && (

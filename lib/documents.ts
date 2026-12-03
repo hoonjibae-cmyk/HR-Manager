@@ -14,6 +14,7 @@ import {
 } from "./non-compete";
 import { bizPayerMissingMessage, DEFAULT_BIZ_PAYER_SERVICE, hasSplitIncome } from "./ratio-employee";
 import { insuredWageApplies, bizIncomeConfirmApplies, type BizIncomeConfirmVariant } from "./insured-wage";
+import { serviceContractApplies, serviceDutyOf, SERVICE_CONTRACT_TITLE } from "./service-contract";
 
 /**
  * 부서가 정하는 서류 정책 — 어떤 서류를 발급할지.
@@ -369,6 +370,16 @@ export function contractHtml(args: {
   const ratioWorker =
     isRatio && (ct.templateKey === "RATIO" ? ct.ratioEmployee === true : e.ratioEmployee === true);
   if (isRatio && !ratioWorker) return ratioContractHtml(args);
+  // 시급제 위탁(프리랜서)은 근로계약서가 아니라 위탁용역업무계약서다(v1.76.0 — 조교팀의 새 계약). 계약이 진실이고
+  // (급여형태·위탁 여부), 계약에 값이 없는 옛 자료만 카드로 물러난다. 시급제 근로계약(3.3% 포함)은 아래 근로계약서 그대로다.
+  if (
+    serviceContractApplies({
+      payScheme: paySchemeOfTemplate(ct.templateKey) ?? e.payScheme,
+      isContractor: ct.isContractor ?? e.isContractor,
+      ratioEmployee: ct.ratioEmployee ?? e.ratioEmployee,
+    })
+  )
+    return serviceContractHtml(args);
   const signDate = contractSignDate(ct.startDate, args.printedAt ?? kstNow());
 
   const sched = parseSchedule(e.schedule);
@@ -894,6 +905,126 @@ function ratioContractHtml(args: {
   </div></div>`;
 }
 
+/* ============== 위탁용역업무계약서 — 시급제 위탁(조교팀 등) · v1.76.0 ============== */
+/**
+ * 시급제 위탁(프리랜서) 계약의 계약서 — 「앞으로 신규 계약하는 조교팀 계약은 단시간 근로계약서가 아닌
+ * 위탁용역업무계약서로」(2026-12 요청). 그 전에는 시급제에 위탁 체크를 켜도 근로계약서(주휴·퇴직금·연차 조항까지)가
+ * 그대로 나가, 급여(주휴·가산·연차·4대보험을 싣지 않는다)와 계약서가 서로 다른 말을 했다.
+ *
+ *  · **급여 엔진과 같은 식으로 적는다** — 시간당 용역대금 × 그 달 실제 수행시간(시간기록표). 휴게 30분은 직원 정보의
+ *    「휴게 30분 유급」(`breakPaid`)과 같은 규칙이다(해제면 수행한 날마다 30분을 뺀다 — lib/timesheet.ts). 주휴·
+ *    가산수당·연차·퇴직금·4대보험은 없다(위탁 — `isContractorContract`). 사업소득세 3.0% + 지방소득세 0.3% 공제.
+ *  · 근로자성 표지를 스스로 남기지 않는다 — 서명란의 갑은 '위탁자', 을은 '수탁자'. 수행 방법을 스스로 정하고 지휘·
+ *    감독을 받지 않는다는 것, 취업규칙을 적용받지 않는다는 것을 적는다(강의위탁계약서 제2조 ⑤와 같은 문구).
+ *    ⚠ 적었다고 실질이 바뀌지는 않는다 — 출퇴근·업무 지시·근무시간 통제가 근로계약 때와 같으면 근로자로 판단될 수
+ *    있다(대법원 2006.12.7. 2004다29736 — 계약의 형식이 아니라 실질).
+ *  · **경업금지·위약금을 두지 않는다** — 위약금은 근로자로 판단되면 근로기준법 §20(위약 예정의 금지)에 걸리고,
+ *    조교 업무에 경업금지를 걸 정당한 이익을 세우기도 어렵다. 비밀유지·개인정보 보호·손해배상만 둔다.
+ *  · 수습 조항이 없다(위탁). 4대보험 기준 시급 문구도 없다(근로계약에만 — `insuredWageApplies`).
+ *  · 양자가 서명하는 이 회사의 계약서라 근로계약서와 같은 조판(간인·각 장 이니셜란·쪽번호·2장 맞춤)으로 나간다.
+ */
+function serviceContractHtml(args: {
+  employee: DocEmployee;
+  contract: DocContract;
+  company: DocCompany;
+  /** 발급(출력) 시각 — 작성일자 산정용. 생략하면 KST 오늘 */
+  printedAt?: Date;
+}): string {
+  const { employee: e, contract: ct, company: c } = args;
+  const signDate = contractSignDate(ct.startDate, args.printedAt ?? kstNow());
+  const payday = c.payday ?? 7;
+  const noticeDays = resignNoticeDays(e);
+  const endPart = ct.endDate ? `<b>${ymdKo(ct.endDate)}</b>` : blank(18);
+  const duty = serviceDutyOf(e);
+
+  // 계약 체결 때 협의한 수행 일정 — 직원 정보의 근로시간표. 요일마다 시간이 같으면 한 번만, 다르면 요일별로 적는다
+  // (강의위탁계약서는 첫 요일의 시간만 적는다 — 요일마다 다른 조교 일정에서는 틀린 시간이 된다). 비면 자필 기재칸.
+  const days = parseSchedule(e.schedule).filter((s) => s.work);
+  const times = Array.from(new Set(days.map((s) => `${s.start} ~ ${s.end}`)));
+  const slot = !days.length
+    ? `[요일 : ${"&nbsp;".repeat(6)}] [시간 : ${"&nbsp;".repeat(8)}]`
+    : times.length === 1
+      ? `[요일 : ${days.map((s) => DAY_KO[s.day]).join("·")}] [시간 : ${times[0]}]`
+      : `[${days.map((s) => `${DAY_KO[s.day]} ${s.start} ~ ${s.end}`).join(" · ")}]`;
+  const hoursRule = e.breakPaid
+    ? `수행 시간은 "을"이 기록한 업무 수행 시작 시각부터 종료 시각까지의 시간으로 산정한다.`
+    : `수행 시간은 "을"이 기록한 업무 수행 시작 시각부터 종료 시각까지의 시간에서 업무를 수행한 날마다 30분(식사 등 업무를 수행하지 아니한 시간)을 제외하여 산정한다.`;
+
+  return `<div class="compact">${companyHead(c)}
+  <div class="doc-title">${SERVICE_CONTRACT_TITLE}</div>
+  <p class="doc-sub">${SERVICE_CONTRACT_TITLE} (시간제 용역대금)</p>
+  <p><b>${esc(c.name)}</b> (이하 "갑"이라 한다) 과(와) <b>${esc(e.name)}</b> (이하 "을"이라 한다) 은(는) 다음과 같은 조건으로 위탁용역업무계약을 체결하고, 상호 신의의 원칙 하에 성실하게 이행, 준수할 것을 합의한다.</p>
+  <p style="text-align:center" class="muted">- 다&nbsp;&nbsp;음 -</p>
+
+  <div class="clause"><h3>제 1조 (계약기간)</h3>
+    <p class="sub">① <b>${ymdKo(ct.startDate)}</b> 부터 ${endPart} 까지 위탁용역업무계약을 체결한 것으로 한다.</p>
+    <p class="sub">② "을"의 용역조건이 변경된 경우 새로이 계약서를 작성하여 변경된 용역조건을 정하기로 한다.</p>
+    <p class="sub">③ 상기 계약기간이 종료되는 경우 본 계약은 자동 종료되는 것으로 하며, 계약 종료일 1개월 내에 쌍방이 합의함으로써 연장할 수 있다.</p>
+    <p class="sub">④ "갑" 또는 "을"이 계약기간 중 본 계약을 해지하려는 경우 해지성립일 <b>${noticeDays}일 전</b>에 서면으로 그 뜻을 상대방에게 통지하여야 한다.</p></div>
+
+  <div class="clause"><h3>제 2조 (위탁 업무)</h3>
+    <p class="sub">① "갑"은 "을"에게 다음의 업무(이하 "위탁 업무"라 한다)를 위탁하고, "을"은 이를 신의와 성실로써 수행한다.</p>
+    <table class="kv"><tr><th>위탁 업무</th><td colspan="3"><b>${esc(duty)}</b></td></tr></table>
+    <p class="sub">② 위탁 업무의 수행 장소는 "갑"의 사업장(${esc(c.address)}) 등 업무의 성질상 필요한 장소로 한다.</p>
+    <p class="sub">③ 위탁 업무의 수행 일정은 "갑"과 "을"이 상호 협의하여 정하며, 계약 체결 시 협의한 일정은 다음과 같다. &nbsp;<b>${slot}</b> 협의한 일정은 학사 일정 등을 고려하여 상호 협의로 변경할 수 있다.</p>
+    <p class="sub">④ "을"은 위탁 업무의 구체적인 수행 방법을 스스로 정하며, "갑"의 지휘·감독을 받지 아니한다. 다만 원생의 안전과 학습 환경, 시설 이용에 관하여 필요한 사항은 "갑"과 "을"이 협의하여 정한다.</p>
+    <p class="sub">⑤ "을"은 "갑"으로부터 업무를 위탁받아 수행하는 독립된 사업자(Freelance)로서 근로기준법상 근로자의 지위에 해당하지 아니한다. 이에 따라 "갑"의 임직원을 위한 취업규칙 및 기타 인사·복지 관련 규정을 적용받지 아니하며, 근로자에 대한 제반 법령상 책임(가) 및 그 법령에서 정하는 보험(나)에 가입하는 비용 등은 "을"의 부담 및 책임으로 한다.</p>
+    <p class="footnote">(가) : 근로기준법, 산업안전보건법, 산업재해보상보호법, 직업안정법, 고용보험법, 국민건강보험법, 기타 근로자에 대한 제반 법령상의 책임 및 위 법령</p>
+    <p class="footnote">(나) : 국민건강보험, 국민연금, 고용보험, 산재보험</p></div>
+
+  <div class="clause"><h3>제 3조 (용역대금)</h3>
+    <p class="sub">① "갑"이 "을"에게 지급하는 용역대금은 위탁 업무를 수행한 시간 1시간당 <b>${wonUnit(ct.baseWage)}</b>으로 하며, 매월 1일부터 말일까지 실제로 위탁 업무를 수행한 시간을 합산하여 산정한다.</p>
+    <p class="sub">② ${hoursRule}</p>
+    <p class="sub">③ "갑"은 매월 1일부터 말일까지의 용역대금을 다음 달 ${payday}일에 사업소득세(3.0%)와 지방소득세(0.3%)를 공제한 후 "을"에게 지급하고, 지급명세서를 함께 교부한다. (지급일이 휴일인 경우 그 전일 지급)</p>
+    <p class="sub">④ "을"은 독립된 자격으로 용역을 제공하는 것이므로 본 계약에 따른 용역대금 외에 각종 수당(주휴수당, 연장·야간·휴일근로 가산수당 등)과 퇴직금 등을 "갑"에게 요구할 수 없으며, "갑" 또한 이를 제공할 의무가 없다.</p></div>
+
+  <div class="clause"><h3>제 4조 (업무 수행 환경 및 협조)</h3>
+    <p class="sub">① "갑"은 "을"이 위탁 업무를 수행하는 데 필요한 시설(교실·교구 등)과 자료를 제공하고, "을"은 이를 선량한 관리자의 주의로 사용한다.</p>
+    <p class="sub">② "갑"과 "을"은 위탁 업무의 원활한 수행을 위하여 필요한 정보를 공유하고 상호 협조한다.</p></div>
+
+  <div class="clause"><h3>제 5조 (비밀유지 및 개인정보 보호)</h3>
+    <p class="sub">① "을"은 계약기간 중은 물론 계약 종료 후에도 위탁 업무를 수행하면서 알게 된 "갑"의 업무상 비밀과 개인정보(원생·학부모의 인적사항과 연락처, 성적·상담 내용, 본 계약의 내용 및 용역대금 등)를 누설하거나 위탁 업무 외의 목적으로 이용하여서는 아니 된다.</p>
+    <p class="sub">② "을"은 본 계약이 종료되거나 해지된 때에는 위탁 업무와 관련하여 보관하던 자료와 개인정보를 지체 없이 "갑"에게 반환하거나 파기한다.</p>
+    <p class="sub">③ "을"이 제①항 또는 제②항을 위반하여 "갑"에게 손해를 끼친 경우 "갑"은 그 손해의 배상을 청구할 수 있다.</p></div>
+
+  <div class="clause"><h3>제 6조 (계약해지)</h3>
+    <p class="sub">① "갑" 또는 "을"은 상대방이 본 계약을 위반하고 상당한 기간을 정한 서면 시정 요구에도 이를 시정하지 아니한 경우 본 계약을 해지할 수 있다.</p>
+    <p class="sub">② "을"이 원생에 대한 폭행·폭언·성희롱 등 비위행위를 하거나 고의 또는 중대한 과실로 "갑"에게 손해를 끼친 경우 "갑"은 제1조 제④항에도 불구하고 즉시 본 계약을 해지하고 그 손해의 배상을 청구할 수 있다.</p>
+    <p class="sub">③ 본 계약이 해지되거나 종료된 경우 해지·종료일까지 수행한 위탁 업무의 용역대금은 제3조에 따라 정산하여 지급한다.</p></div>
+
+  <div class="clause"><h3>제 7조 (기타사항)</h3>
+    <p class="sub">① "을"이 위탁 업무를 수행하면서 작성한 자료와 "갑"이 제공한 자료의 관리 주체는 "갑"에게 있다.</p>
+    <p class="sub">② 본 계약에서 정하지 아니한 사항은 「민법」 등 관계 법령과 일반 상관례에 따른다.</p>
+    <p class="sub">③ 본 계약에 관한 분쟁은 상호 협의하여 해결하되, 협의가 이루어지지 아니하는 경우 "갑"의 소재지를 관할하는 법원을 관할 법원으로 한다.</p>
+    <div class="avoid"><p class="sub">④ 지급명세서를 이메일로 교부 받는 것에 동의한다.</p>
+    ${inlineSign("동 의 자")}</div></div>
+
+  <div class="doc-foot">
+    <p style="text-align:center">"갑"과 "을"은 상기와 같이 위탁용역업무계약을 체결하고, 계약서 2부를 작성하여 각각 서명 날인 후 각 1부씩 보관한다.</p>
+    <div class="date-center">${ymdKo(signDate)}</div>
+    ${signDuo(c, e, "수탁자", "위탁자")}
+    ${handoverConfirm()}
+  </div></div>`;
+}
+
+/**
+ * 계약서의 이름 — 파일 이름·발급 기록에 쓴다. 근로계약서 / 강의위탁계약서(완전비율제 위탁) / 위탁용역업무계약서(시급제 위탁).
+ * 판정은 `contractHtml` 과 같다(계약이 진실, 없는 옛 자료만 카드).
+ */
+export function contractDocTitle(
+  contract: Pick<DocContract, "templateKey" | "isContractor" | "ratioEmployee">,
+  employee: Pick<DocEmployee, "payScheme" | "isContractor" | "ratioEmployee">
+): string {
+  const terms = {
+    payScheme: paySchemeOfTemplate(contract.templateKey) ?? employee.payScheme,
+    isContractor: contract.isContractor ?? employee.isContractor,
+    ratioEmployee: contract.ratioEmployee ?? employee.ratioEmployee,
+  };
+  if (terms.payScheme === "RATIO" && isContractorContract(terms)) return "강의위탁계약서";
+  if (serviceContractApplies(terms)) return SERVICE_CONTRACT_TITLE;
+  return "근로계약서";
+}
+
 /* ============ 별도 사업장 용역위탁계약서 — 근로소득 상한을 둔 비율제 근로계약의 짝 ============ */
 /**
  * 근로소득 상한(`ratioWageCap`)을 둔 비율제 근로계약에서 **상한을 넘는 비율급을 지급하는 근거**.
@@ -1192,8 +1323,16 @@ export function contractGroups(args: {
   if (scheme === "INCENTIVE" || (scheme === "RATIO" && !ratioWorker))
     solo.push(confirmRetentionHtml({ employee, company }));
   // 개인사업자 지위 확인서 — 위탁계약(프리랜서). 완전비율제는 근로계약으로 맺지 않은 한 위탁이다.
-  if (isContractorContract({ payScheme: scheme, isContractor: contract.isContractor, ratioEmployee: contract.ratioEmployee }))
-    solo.push(confirmSoleProprietorHtml({ employee, company }));
+  // 시급제 위탁(위탁용역업무계약 — 조교팀 등)은 「"강사" 서비스 분야」가 아니라 그 계약서 제2조의 위탁 업무를 적는다.
+  const contractorTerms = { payScheme: scheme, isContractor: contract.isContractor, ratioEmployee: contract.ratioEmployee };
+  if (isContractorContract(contractorTerms))
+    solo.push(
+      confirmSoleProprietorHtml({
+        employee,
+        company,
+        field: serviceContractApplies(contractorTerms) ? serviceDutyOf(employee) : null,
+      })
+    );
   // 별도 사업장 몫 — 그 사업장에 대한 개인사업자 지위 확인서(인적용역 사업소득 3.3% 의 근거). 이 회사와는
   // 근로관계라 이 회사 앞으로는 내지 않는다.
   if (bizContract && company.bizPayer)
@@ -1780,7 +1919,7 @@ export function confirmBusinessIncomeHtml(args: {
   employee: DocEmployee;
   company: DocCompany;
   date?: Date;
-  /** 입사 시(기본) / 계약 중 재확인 */
+  /** 입사 시(기본) / 계약 중 재확인 / 계약 종료 시(재확인과 같은 문구 — 퇴직일을 적는다) */
   variant?: BizIncomeConfirmVariant;
   /**
    * 4대보험 기준 시급 — **조교팀의 3.3% 시급제 근로계약**에 정해 둔 값. 있으면 두 시급을 함께 적는다.
@@ -1794,7 +1933,14 @@ export function confirmBusinessIncomeHtml(args: {
 }): string {
   const { employee: e, company: c } = args;
   const date = args.date ?? new Date();
-  const reconfirm = args.variant === "RECONFIRM";
+  // 계약 종료 시(FINAL)는 계약 중 재확인과 **같은 문구**다(2026-12 요청 — 「중간확인서와 동일한 문구로 퇴직시점에 다시
+  // 한 번」). 때를 가리키는 말만 바꾼다: 머리말·2항의 「계약기간 중인 오늘」 → 「계약 종료(퇴직일 …)에 즈음한 오늘」,
+  // 2항의 '유지' → '마지막 지급분까지 같은 방식으로 정산', 3항의 '현재의 방식을 유지' 앞에 '계약 종료 시까지'.
+  // 나머지(요청 사실·자발성·전환 문구·이의 제기·부담 조항·민법 조항)는 한 글자도 다르지 않다(테스트로 못박음).
+  const final = args.variant === "FINAL";
+  const reconfirm = args.variant === "RECONFIRM" || final;
+  // 퇴직일 — 화면·서버가 퇴사(예정)일이 있을 때만 발급하므로(bizIncomeFinalBlock) 비는 일은 없다. 비면 자필 기재칸.
+  const endDay = e.resignDate ? ymdKo(e.resignDate) : blank(14);
   const INSURANCES = "4대보험(국민연금, 건강보험, 고용보험, 산재보험)";
 
   // 두 시급 — 계약서 제4조와 **같은 판정**(조교팀 · 시급제 · 3.3% · 위탁 아님)이고 값이 있을 때만
@@ -1825,8 +1971,12 @@ export function confirmBusinessIncomeHtml(args: {
         `본인 <b>${esc(e.name)}</b> 은(는) 갑과 계약을 체결할 당시(입사일 ${ymdKo(
           e.hireDate
         )}) 개인사정으로 ${INSURANCES} 취득 신고를 하지 않고 <b>사업소득세(3.3%)를 원천징수</b>하여 줄 것을 갑에게 요청하였고, 그 요청에 따라 현재까지 사업소득세(3.3%)가 원천징수되어 왔음을 확인한다.`,
-        `위 요청은 갑의 권유·요구나 강요에 의한 것이 아니라 <b>전적으로 본인의 자유로운 의사에 따른 자발적인 요청</b>이었으며, 계약기간 중인 오늘 현재에도 같은 방식(사업소득세 3.3% 원천징수)을 유지하여 줄 것을 <b>본인의 의사로 다시 요청한다.</b>`,
-        `본인은 ${GAP}에 관하여 갑의 설명을 듣고 이해하였고, ${SWITCH}을 알고 있으며, 그럼에도 본인의 사정에 따라 현재의 방식을 유지할 것을 선택한다.${wageLine}`,
+        final
+          ? `위 요청은 갑의 권유·요구나 강요에 의한 것이 아니라 <b>전적으로 본인의 자유로운 의사에 따른 자발적인 요청</b>이었으며, 계약 종료(퇴직일 ${endDay})에 즈음한 오늘 현재에도 마지막 지급분까지 같은 방식(사업소득세 3.3% 원천징수)으로 정산하여 줄 것을 <b>본인의 의사로 다시 요청한다.</b>`
+          : `위 요청은 갑의 권유·요구나 강요에 의한 것이 아니라 <b>전적으로 본인의 자유로운 의사에 따른 자발적인 요청</b>이었으며, 계약기간 중인 오늘 현재에도 같은 방식(사업소득세 3.3% 원천징수)을 유지하여 줄 것을 <b>본인의 의사로 다시 요청한다.</b>`,
+        `본인은 ${GAP}에 관하여 갑의 설명을 듣고 이해하였고, ${SWITCH}을 알고 있으며, 그럼에도 본인의 사정에 따라 ${
+          final ? "계약 종료 시까지 " : ""
+        }현재의 방식을 유지할 것을 선택한다.${wageLine}`,
         `본인은 ${noClaim} 일체 하지 아니하며 회사에 어떠한 불이익이 없도록 한다.`,
       ]
     : [
@@ -1861,9 +2011,15 @@ export function confirmBusinessIncomeHtml(args: {
   // 이해했다는 확인서라 글자를 줄일 이유가 없다.
   return `${companyHead(c)}
   <div class="doc-title">확 인 서</div>
-  <p style="text-align:center" class="muted">(사업소득세 신청${reconfirm ? " — 계약 중 재확인" : ""})</p>
+  <p style="text-align:center" class="muted">(사업소득세 신청${
+    final ? " — 계약 종료 시 확인" : reconfirm ? " — 계약 중 재확인" : ""
+  })</p>
   <p><b>${esc(c.name)}</b> (이하 "갑") 과 근로자 <b>${esc(e.name)}</b> (이하 "을") 은(는) ${
-    reconfirm ? "계약기간 중인 오늘 아래 사항을 다시 한 번 확인, 확약합니다." : "아래와 같이 확인, 확약합니다."
+    final
+      ? `계약 종료(퇴직일 ${endDay})에 즈음하여 아래 사항을 다시 한 번 확인, 확약합니다.`
+      : reconfirm
+        ? "계약기간 중인 오늘 아래 사항을 다시 한 번 확인, 확약합니다."
+        : "아래와 같이 확인, 확약합니다."
   }</p>
   <p style="text-align:center" class="muted">- 아 래 -</p>
 
@@ -1928,9 +2084,15 @@ export function confirmSoleProprietorHtml(args: {
    * 「입사함에 있어서」 를 「수행함에 있어서」 로 적는다. 기본(위탁 강사)은 원문 그대로다.
    */
   standalone?: boolean;
+  /**
+   * 위탁 업무 — 시급제 위탁(위탁용역업무계약 · v1.76.0)의 확인서. 있으면 「"강사" 서비스 분야」 대신 이 업무를 적고,
+   * 「입사함에 있어서」 대신 「수행함에 있어서」로 적는다(위탁은 입사가 아니다). 위탁 강사(완전비율제)는 원문 그대로다.
+   */
+  field?: string | null;
 }): string {
   const { employee: e, company: c } = args;
   const date = args.date ?? new Date();
+  const field = (args.field ?? "").trim();
   return `${companyHead(c)}
   <div class="doc-title">개인사업자 지위 확인서</div>
 
@@ -1941,8 +2103,10 @@ export function confirmSoleProprietorHtml(args: {
   </table>
 
   <p style="margin-top:12px">상기 본인은 위탁 용역을 ${
-    args.standalone ? "수행함에 있어서" : "수행하기 위하여 입사함에 있어서"
-  }, 본인 명의의 사업자등록증을 작성하여 제출하여야 하나, <u>인적용역을 제공하는 개인사업자로서 사업자등록증 발급이 면제되고, 부가가치세 신고 및 납부의 의무 역시 면제되는 "강사" 서비스 분야에 종사</u>하므로 별도의 사업자등록증 발급 없이 본 위탁 용역을 수행할 수 있기에 본 확인서를 제출합니다.</p>
+    args.standalone || field ? "수행함에 있어서" : "수행하기 위하여 입사함에 있어서"
+  }, 본인 명의의 사업자등록증을 작성하여 제출하여야 하나, <u>인적용역을 제공하는 개인사업자로서 사업자등록증 발급이 면제되고, 부가가치세 신고 및 납부의 의무 역시 면제되는 ${
+    field ? `"${esc(field)}" 용역 분야` : `"강사" 서비스 분야`
+  }에 종사</u>하므로 별도의 사업자등록증 발급 없이 본 위탁 용역을 수행할 수 있기에 본 확인서를 제출합니다.</p>
   <p>본 확인서를 제출하는 이유는 본인의 진실한 의사에 따라 위탁계약을 체결하기 위함입니다. 위탁계약 체결 시, 향후 <b>${esc(c.name)}</b> 와 관계하여 <b>근로기준법상 발생되는 각종 법정수당 및 퇴직금을 지급받을 수 없다</b>는 사실을 분명하게 인지하였습니다.</p>
 
   ${pledgeSignFoot(e, c, date, "확인자")}`;

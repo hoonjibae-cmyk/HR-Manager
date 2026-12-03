@@ -14,6 +14,12 @@ import {
   INSURED_WAGE_REQUIRED_MESSAGE,
 } from "@/lib/insured-wage";
 import {
+  contractorIncomeType,
+  contractorProbation,
+  defaultsToServiceContract,
+  serviceContractApplies,
+} from "@/lib/service-contract";
+import {
   resolveNonCompetePay,
   nonCompeteRequired,
   resolveNonCompeteRatio,
@@ -101,17 +107,28 @@ export async function POST(req: Request) {
 
   // 완전비율제 초기 계약의 위탁/근로(4대보험)·근로소득 상한 — 신규 계약 작성과 같은 규칙.
   // 카드는 초기 계약을 비추는 거울이라 같은 값을 함께 적는다(비율제 근로자는 세무구분이 근로소득).
+  // 위탁 체크칸을 보내지 않으면 부서의 기본값 — **조교팀 시급제는 위탁**(위탁용역업무계약 — v1.76.0), 그 밖은 근로계약.
+  // 화면은 늘 값을 보낸다(관리자가 끄면 근로계약).
   const ratio = normalizeRatioTerms({
     payScheme: data.payScheme,
     ratioEmployee: body.ratioEmployee === true,
     ratioWageCap: body.ratioWageCap,
-    isContractor: body.isContractor === true,
+    isContractor:
+      typeof body.isContractor === "boolean"
+        ? body.isContractor
+        : defaultsToServiceContract(data.department, data.payScheme),
   });
   if (ratio.error) return NextResponse.json({ error: ratio.error }, { status: 400 });
   data.isContractor = ratio.isContractor;
   data.ratioEmployee = ratio.ratioEmployee;
   data.ratioWageCap = ratio.ratioWageCap;
   if (ratio.incomeType) data.incomeType = ratio.incomeType;
+  // 시급제·월급제 위탁은 사업소득(3.3%) — 저장값부터 맞춘다(엔진은 위탁이면 어차피 3.3%)
+  data.incomeType = contractorIncomeType({
+    payScheme: data.payScheme,
+    isContractor: ratio.isContractor,
+    incomeType: data.incomeType,
+  });
 
   // 초기 계약의 경업금지 보상금 — 교수부 월급제·인센티브는 필수(신규 계약 작성과 같은 규칙).
   // 카드(data.nonCompetePay)는 초기 계약을 비추는 거울이라 계약을 만들 때만 같이 적는다.
@@ -186,7 +203,8 @@ export async function POST(req: Request) {
           incomeType: emp.incomeType,
           startDate: emp.hireDate,
           endDate: body.contractEnd ? new Date(body.contractEnd) : null,
-          isProbation: body.isProbation ?? true,
+          // 위탁 계약에는 수습이 없다(위탁계약서에 조항이 없고 수습 종료 알림도 위탁을 뺀다)
+          isProbation: contractorProbation(ratio.isContractor, body.isProbation ?? true),
           probationMonths: PROBATION_MONTHS,
           baseWage: emp.baseWage,
           positionAllow: emp.positionAllow,
@@ -227,7 +245,11 @@ export async function POST(req: Request) {
         (iw.value
           ? ` 초기 계약 3.3% 기준 시급 ${emp.baseWage.toLocaleString()}원 · 4대보험 기준 시급 ${iw.value.toLocaleString()}원.`
           : "") +
-        (skipInsuredWage ? ` 조교팀 3.3% 초기 계약이지만 4대보험 기준 시급 없이 작성했습니다(관리자 선택).` : ""),
+        (skipInsuredWage ? ` 조교팀 3.3% 초기 계약이지만 4대보험 기준 시급 없이 작성했습니다(관리자 선택).` : "") +
+        (body.createContract &&
+        serviceContractApplies({ payScheme: data.payScheme, isContractor: ratio.isContractor, ratioEmployee: ratio.ratioEmployee })
+          ? ` 초기 계약 위탁용역업무계약(시급제 위탁).`
+          : ""),
       meta: {
         department: emp.department,
         hireDate: emp.hireDate,

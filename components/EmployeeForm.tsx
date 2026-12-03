@@ -25,6 +25,7 @@ import RatioContractField from "./RatioContractField";
 import { ratioFormSwitch, hasSplitIncome } from "@/lib/ratio-employee";
 import { bizIncomeAccountError } from "@/lib/bank-account";
 import InsuredWageField from "./InsuredWageField";
+import ContractorField from "./ContractorField";
 import {
   defaultsToFreelance,
   incomeTypeOnDepartmentChange,
@@ -33,6 +34,7 @@ import {
   mealAllowOnIncomeSwitch,
   INSURED_WAGE_REQUIRED_MESSAGE,
 } from "@/lib/insured-wage";
+import { contractorOnTermsChange, contractorIncomeType, defaultsToServiceContract } from "@/lib/service-contract";
 
 const DAYS: ScheduleDay["day"][] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
@@ -117,6 +119,10 @@ export default function EmployeeForm({
     skipInsuredWage: false,
     // 지금 세무구분이 '조교팀 기본값' 으로 들어간 것인가 — 부서를 다시 바꾸면 되돌리고, 손으로 고르면 내린다
     incomeAuto: false,
+    // 초기 계약의 위탁(프리랜서) 여부 — 완전비율제가 아닌 급여형태(완전비율제는 「계약 형태」가 정한다).
+    // 조교팀 시급제는 위탁이 기본값이다(위탁용역업무계약 — v1.76.0). contractorAuto = 지금 값이 기본값인가
+    isContractor: false,
+    contractorAuto: true,
   });
   const [schedule, setSchedule] = useState<ScheduleDay[]>(
     initial?.schedule ? JSON.parse(initial.schedule) : defaultSchedule()
@@ -143,7 +149,9 @@ export default function EmployeeForm({
 
   // 경업금지 보상금 — 초기 계약이 월급제·인센티브면 넣을 수 있고, 교수부는 필수(서버도 다시 막는다)
   const ratioWorker = f.payScheme === "RATIO" && !!f.ratioEmployee;
-  const ncShape = { payScheme: f.payScheme, isContractor: f.payScheme === "RATIO" && !ratioWorker, ratioEmployee: ratioWorker };
+  // 위탁(프리랜서) — 완전비율제는 계약 형태(위탁/근로)로, 그 밖은 위탁 체크칸으로 정해진다
+  const contractorNow = f.payScheme === "RATIO" ? !ratioWorker : !!f.isContractor;
+  const ncShape = { payScheme: f.payScheme, isContractor: contractorNow, ratioEmployee: ratioWorker };
   const ncApplies = !editing && nonCompetePayApplies(ncShape);
   const ncRequired = !editing && nonCompeteRequired(f.department, ncShape);
   const ncTerms = {
@@ -164,7 +172,7 @@ export default function EmployeeForm({
 
   // 4대보험 기준 시급 — 초기 계약이 **조교팀**의 3.3% 시급제 근로계약이면 넣는다(필수 — 서버도 다시 막는다).
   // 다른 부서는 3.3% 시급제여도 칸이 나오지 않는다.
-  const iwShape = { payScheme: f.payScheme, incomeType: f.incomeType, isContractor: false };
+  const iwShape = { payScheme: f.payScheme, incomeType: f.incomeType, isContractor: contractorNow };
   const iwApplies = !editing && insuredWageApplies(f.department, iwShape);
   const iwMissing = iwApplies && !(Number(f.insuredHourlyWage) > 0);
 
@@ -208,7 +216,7 @@ export default function EmployeeForm({
       baseWage, positionAllow, mealAllow, carAllow,
       incThreshold, incPerStudent, ratioPercent, payScheme, incomeType, contractEnd,
       nonCompetePay, nonCompeteRatio, skipNonCompete, ratioEmployee, ratioWageCap,
-      insuredHourlyWage, skipInsuredWage, incomeAuto,
+      insuredHourlyWage, skipInsuredWage, incomeAuto, isContractor, contractorAuto,
       ...personal
     } = f;
     // 칸이 보이지 않는데 값이 남아 있을 수 있다(등록 화면에서 넣었다가 계약 형태를 바꾼 경우) — 보이지 않는 계좌를 저장하지 않는다
@@ -232,8 +240,12 @@ export default function EmployeeForm({
           // 시급제에도 직책수당·식대·차량유지비 칸이 없다 — 화면에 없는 기본값(식대 20만)을 저장하면 엔진이 시급 위에
           // 따로 더한다. 명단 일괄 등록도 시급제에는 식대를 붙이지 않는다(lib/employee-import.ts — 같은 규칙)
           ...(f.payScheme === "HOURLY" ? { positionAllow: 0, mealAllow: 0, carAllow: 0 } : {}),
-          incomeType: ratioWorker ? "EMPLOYEE" : f.incomeType,
-          isContractor: f.payScheme === "RATIO" ? !ratioWorker : undefined,
+          // 시급제·월급제 위탁은 사업소득(3.3%) — 서버도 같은 함수로 맞춘다
+          incomeType: ratioWorker
+            ? "EMPLOYEE"
+            : contractorIncomeType({ payScheme: f.payScheme, isContractor: contractorNow, incomeType: f.incomeType }),
+          // 늘 보낸다 — 안 보내면 서버가 부서 기본값(조교팀 시급제 = 위탁)을 쓴다
+          isContractor: contractorNow,
           ratioEmployee: ratioWorker,
           ratioWageCap: ratioWorker && f.ratioWageCap !== "" ? Number(f.ratioWageCap) : null,
           nonCompetePay: ncApplies && f.nonCompetePay !== "" ? Number(f.nonCompetePay) : null,
@@ -354,14 +366,22 @@ export default function EmployeeForm({
                 // (세무구분을 계약 형태가 정한다)는 건드리지 않는다.
                 setF((p: any) => {
                   if (editing || p.payScheme === "RATIO") return { ...p, department: dept };
-                  const next = incomeTypeOnDepartmentChange({ to: dept, incomeType: p.incomeType, auto: !!p.incomeAuto });
-                  if (next.incomeType === p.incomeType) return { ...p, department: dept, incomeAuto: next.auto };
-                  return {
-                    ...p,
+                  // 조교팀 시급제의 새 계약은 위탁(위탁용역업무계약)이 기본값이다(v1.76.0). 기본값으로 들어간 위탁은
+                  // 조교팀을 벗어나면 되돌리고, 손으로 고른 값은 건드리지 않는다. 위탁이면 세무구분은 3.3% 로 고정된다.
+                  const ctr = contractorOnTermsChange({
                     department: dept,
-                    incomeType: next.incomeType,
-                    incomeAuto: next.auto,
-                    mealAllow: mealAllowOnIncomeSwitch({ to: next.incomeType, payScheme: p.payScheme, current: p.mealAllow }),
+                    payScheme: p.payScheme,
+                    isContractor: !!p.isContractor,
+                    auto: !!p.contractorAuto,
+                  });
+                  const next = incomeTypeOnDepartmentChange({ to: dept, incomeType: p.incomeType, auto: !!p.incomeAuto });
+                  const incomeType = ctr.isContractor ? "FREELANCE" : next.incomeType;
+                  const base = { ...p, department: dept, isContractor: ctr.isContractor, contractorAuto: ctr.auto, incomeAuto: next.auto };
+                  if (incomeType === p.incomeType) return base;
+                  return {
+                    ...base,
+                    incomeType,
+                    mealAllow: mealAllowOnIncomeSwitch({ to: incomeType, payScheme: p.payScheme, current: p.mealAllow }),
                   };
                 });
               }}
@@ -396,9 +416,9 @@ export default function EmployeeForm({
           <Field label="세무/보험 구분">
             <select
               className="input"
-              value={ratioWorker ? "EMPLOYEE" : f.incomeType}
-              // 비율제 근로계약은 4대보험이 전제다(서버도 근로소득으로 맞춘다)
-              disabled={ratioWorker}
+              value={ratioWorker ? "EMPLOYEE" : f.payScheme !== "RATIO" && f.isContractor ? "FREELANCE" : f.incomeType}
+              // 비율제 근로계약은 4대보험이 전제고, 시급제·월급제 위탁은 3.3% 가 전제다(서버도 같은 값으로 맞춘다)
+              disabled={ratioWorker || (f.payScheme !== "RATIO" && !!f.isContractor)}
               onChange={(e) => {
                 const v = e.target.value;
                 // 4대보험 직원은 식대 20만원 포함이 기본 (전환 시 자동 설정) — 식대 칸이 보이는 월급제·인센티브만.
@@ -415,7 +435,14 @@ export default function EmployeeForm({
             </select>
             {defaultsToFreelance(f.department) && (
               <p className="text-[11px] text-slate-400 mt-1 break-keep">
-                조교팀은 <b>3.3%(사업소득)</b>가 기본값입니다. 4대보험으로 계약하면 시급은 4대보험 기준 시급으로 적습니다.
+                {f.payScheme !== "RATIO" && f.isContractor ? (
+                  <>위탁계약이라 <b>3.3%(사업소득)</b>로 고정됩니다 — 근로계약으로 맺으려면 아래 「위탁계약」 체크를 끄세요.</>
+                ) : (
+                  <>
+                    조교팀은 <b>3.3%(사업소득)</b>가 기본값입니다. 4대보험으로 계약하면 시급은 4대보험 기준 시급으로
+                    적습니다.
+                  </>
+                )}
               </p>
             )}
           </Field>
@@ -427,12 +454,24 @@ export default function EmployeeForm({
               value={f.payScheme}
               onChange={(e) => {
                 const v = e.target.value;
-                // 완전비율제로 바꾸면 기본인 위탁(사업소득)으로 맞춘다 — 근로계약은 아래 '계약 형태' 에서 고른다
-                setF((p: any) =>
-                  v === "RATIO"
-                    ? { ...p, payScheme: v, ratioEmployee: false, incomeType: "FREELANCE", mealAllow: 0 }
-                    : { ...p, payScheme: v }
-                );
+                // 완전비율제로 바꾸면 기본인 위탁(사업소득)으로 맞춘다 — 근로계약은 아래 '계약 형태' 에서 고른다.
+                // 그 밖은 위탁 체크칸의 기본값을 다시 정한다(조교팀 시급제 = 위탁 — 손으로 고른 값은 그대로)
+                setF((p: any) => {
+                  if (v === "RATIO") return { ...p, payScheme: v, ratioEmployee: false, incomeType: "FREELANCE", mealAllow: 0 };
+                  const ctr = contractorOnTermsChange({
+                    department: p.department,
+                    payScheme: v,
+                    isContractor: p.payScheme === "RATIO" ? false : !!p.isContractor,
+                    auto: !!p.contractorAuto,
+                  });
+                  return {
+                    ...p,
+                    payScheme: v,
+                    isContractor: ctr.isContractor,
+                    contractorAuto: ctr.auto,
+                    ...(ctr.isContractor ? { incomeType: "FREELANCE" } : {}),
+                  };
+                });
               }}
             >
               {Object.entries(PAY_SCHEME_LABEL).map(([k, v]) => (
@@ -564,6 +603,30 @@ export default function EmployeeForm({
             <Field label={ratioWorker ? "임금 비율 (%) — 수강료 입금액 중" : "위탁 비율 (%)"}><input type="number" step="0.1" className="input" placeholder="50" value={f.ratioPercent} onChange={(e) => set("ratioPercent", e.target.value)} /></Field>
           )}
         </div>
+        {f.payScheme !== "RATIO" && (
+          <div className="mt-4">
+            <ContractorField
+              checked={!!f.isContractor}
+              payScheme={f.payScheme}
+              onChange={(v) =>
+                setF((p: any) => ({
+                  ...p,
+                  isContractor: v,
+                  contractorAuto: false, // 손으로 고른 값 — 부서·급여형태를 바꿔도 되돌리지 않는다
+                  ...(v ? { incomeType: "FREELANCE", incomeAuto: false } : {}),
+                }))
+              }
+              note={
+                defaultsToServiceContract(f.department, f.payScheme) ? (
+                  <span className="text-slate-500">
+                    조교팀 시급제의 새 계약은 <b>위탁용역업무계약</b>이 기본값입니다. 근로계약(단시간 근로계약서)으로
+                    맺으려면 체크를 끄세요.
+                  </span>
+                ) : undefined
+              }
+            />
+          </div>
+        )}
         {f.payScheme === "RATIO" && (
           <div className="mt-4">
             <RatioContractField

@@ -16,6 +16,8 @@ interface Emp {
   contractor:boolean;
   /** 3.3%(사업소득)로 진행하는 근로계약자 — 사업소득세 신청 확인서는 이쪽에만 발급된다(위탁계약자 제외) */
   bizConfirm?: boolean;
+  /** 계약 종료 시 확인서를 낼 수 있는가 — 퇴사(예정)일이 정해진 3.3% 근로계약자(퇴사(예정)일 무렵의 계약 기준) */
+  bizFinal?: boolean;
 }
 
 export default function DocHub({ employees,today,initialEmployeeId='' }: { employees: Emp[];today:string;initialEmployeeId?:string }) {
@@ -65,6 +67,17 @@ export default function DocHub({ employees,today,initialEmployeeId='' }: { emplo
               <DocButton
                 endpoint="/api/documents/biz-income-confirm"
                 body={{ employeeId: selected.id, variant: "RECONFIRM" }}
+                label="발급"
+                className="btn-outline w-full"
+              />
+            </DocCard>
+          )}
+          {/* 계약 종료 시 — 퇴사(예정)일이 정해진 직원만(퇴직자 포함). 계약 중 재확인과 같은 문구에 퇴직일을 적는다 */}
+          {selected.bizFinal && (
+            <DocCard title="3.3% 확인서 (계약 종료 시)" desc="퇴직 시점에 계약 중 재확인과 같은 문구로 다시 확인 (퇴사(예정)일 기재)">
+              <DocButton
+                endpoint="/api/documents/biz-income-confirm"
+                body={{ employeeId: selected.id, variant: "FINAL" }}
                 label="발급"
                 className="btn-outline w-full"
               />

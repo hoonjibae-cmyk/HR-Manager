@@ -171,6 +171,7 @@ export const DOCUMENT_TYPE = {
   CERT_INCOME: "CERT_INCOME", // 소득금액증명(참고용)
   CONFIRM_BIZ_INCOME: "CONFIRM_BIZ_INCOME", // 사업소득세(3.3%) 신청 확인서 — 입사 시 양식(단독 발급)
   CONFIRM_BIZ_INCOME_RE: "CONFIRM_BIZ_INCOME_RE", // 같은 확인서 — 계약 중 재확인
+  CONFIRM_BIZ_INCOME_END: "CONFIRM_BIZ_INCOME_END", // 같은 확인서 — 계약 종료 시(재확인과 같은 문구, 퇴사(예정)일이 있을 때만)
 } as const;
 export type DocumentType = keyof typeof DOCUMENT_TYPE;
 
@@ -193,6 +194,7 @@ export const DOCUMENT_TYPE_LABEL: Record<string, string> = {
   CERT_INCOME: "소득금액증명",
   CONFIRM_BIZ_INCOME: "3.3% 신청 확인서",
   CONFIRM_BIZ_INCOME_RE: "3.3% 확인서(재확인)",
+  CONFIRM_BIZ_INCOME_END: "3.3% 확인서(계약 종료)",
 };
 
 /** 급여 기록 상태 — 발송(SENT) 시 자동 잠금(재계산·공제수정 불가) */

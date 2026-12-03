@@ -28,6 +28,7 @@
 //  남는 쪽의 알맹이는 ① 요청 사실 ② 설명을 듣고 언제든 전환할 수 있음을 알았다는 것 ③ **근로자 부담분**은
 //  본인 몫이라는 것이다.
 import { isContractorContract } from "./constants";
+import { ymd } from "./format";
 
 /** 3.3% 가 기본값인 부서 — 이름 부분일치(재계약 알림·계약서 조항과 같은 방식. 부서 이름을 바꾸면 여기도 고친다) */
 export const FREELANCE_DEFAULT_DEPT = "조교";
@@ -239,14 +240,58 @@ export const BIZ_INCOME_CONFIRM_NOTE =
   "당사자 사이의 확인일 뿐입니다 — 공단이 조사하거나 본인이 공단에 자격 확인을 청구해(고용보험법 제17조 등) 지나간 " +
   "기간이 적용되는 것까지 막지 못합니다. 서명본은 인사서류함에 올려 두세요.";
 
-/** 확인서 종류 — 입사 시(신규입사 패키지와 같은 양식) / 계약 중 재확인 */
-export type BizIncomeConfirmVariant = "INITIAL" | "RECONFIRM";
+/**
+ * 확인서 종류 — 입사 시(신규입사 패키지와 같은 양식) / 계약 중 재확인 / **계약 종료 시**(v1.76.0).
+ * 계약 종료 시 확인서는 계약 중 재확인과 **같은 문구**이고 때를 가리키는 말만 다르다(「계약기간 중인 오늘」 →
+ * 「계약 종료(퇴직일 …)에 즈음한 오늘」). 퇴사(예정)일이 정해진 직원에게만 발급한다(`bizIncomeFinalBlock`).
+ */
+export type BizIncomeConfirmVariant = "INITIAL" | "RECONFIRM" | "FINAL";
 
 export const BIZ_INCOME_CONFIRM_LABEL: Record<BizIncomeConfirmVariant, string> = {
   INITIAL: "사업소득세 신청 확인서",
   RECONFIRM: "사업소득세 신청 확인서(계약 중 재확인)",
+  FINAL: "사업소득세 신청 확인서(계약 종료 시)",
+};
+
+/** 발급 기록(`Document.type`) — 종류마다 따로 남겨 '마지막으로 받은 날' 을 갈라 본다 */
+export const BIZ_INCOME_CONFIRM_DOC_TYPE: Record<BizIncomeConfirmVariant, string> = {
+  INITIAL: "CONFIRM_BIZ_INCOME",
+  RECONFIRM: "CONFIRM_BIZ_INCOME_RE",
+  FINAL: "CONFIRM_BIZ_INCOME_END",
 };
 
 export function isBizIncomeConfirmVariant(v: unknown): v is BizIncomeConfirmVariant {
-  return v === "INITIAL" || v === "RECONFIRM";
+  return v === "INITIAL" || v === "RECONFIRM" || v === "FINAL";
+}
+
+/** 퇴사(예정)일이 없어 계약 종료 시 확인서를 낼 수 없을 때의 안내 — 화면과 서버가 같은 문구를 쓴다 */
+export const BIZ_INCOME_FINAL_NO_RESIGN_MESSAGE =
+  "계약 종료 시 확인서는 퇴사(예정)일이 정해진 직원에게만 발급합니다 — 직원 정보에 퇴사(예정)일을 먼저 입력해 주세요.";
+
+/**
+ * 계약 종료 시 확인서를 낼 수 없는 까닭 — 없으면 null(2026-12 요청: 「퇴직일정이 잡힌 직원에 한해서 출력 가능」).
+ *  · 퇴사(예정)일이 비면 막는다 — 확인서가 그 날짜를 적는다(「계약 종료(퇴직일 …)」). 재직상태만 '퇴직' 이고 날짜가
+ *    없는 경우도 같다(날짜를 지어내지 않는다).
+ *  · 퇴사일이 입사일보다 빠르면 막는다(입력 오류).
+ *  · 이미 지난 퇴사일(퇴직자)도 받는다 — 퇴직 정산 때 받는 경우가 있다. 3.3% 근로계약자인지는 따로 본다
+ *    (`bizIncomeConfirmApplies` — 그 판정은 퇴사(예정)일 무렵의 계약으로 한다, `bizIncomeFinalAsOf`).
+ */
+export function bizIncomeFinalBlock(e: {
+  hireDate?: Date | string | null;
+  resignDate?: Date | string | null;
+}): string | null {
+  const resign = ymd(e.resignDate ?? null, "-");
+  if (!resign) return BIZ_INCOME_FINAL_NO_RESIGN_MESSAGE;
+  const hire = ymd(e.hireDate ?? null, "-");
+  if (hire && resign < hire) return "퇴사(예정)일이 입사일보다 빠릅니다 — 직원 정보를 확인해 주세요.";
+  return null;
+}
+
+/**
+ * 계약 종료 시 확인서가 보는 계약의 기준일 — 퇴사(예정)일과 지금 중 **이른 날**.
+ * 퇴직자는 마지막 계약(퇴사일에 적용되던 계약), 퇴사 예정자는 지금 적용 중인 계약이다(퇴사일 뒤에 시작하도록 미리 써 둔
+ * 갱신 계약이 끼어들지 않는다). 직원 화면·문서 발급 화면·서버가 같은 기준으로 3.3% 근로계약자인지 본다.
+ */
+export function bizIncomeFinalAsOf(resignDate: Date, now: Date): Date {
+  return resignDate.getTime() <= now.getTime() ? resignDate : now;
 }

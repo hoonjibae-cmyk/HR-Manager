@@ -21,6 +21,7 @@ import InsuredWageField from "./InsuredWageField";
 import HiddenAllowanceNotice from "./HiddenAllowanceNotice";
 import { insuredWageApplies, insuredWageError } from "@/lib/insured-wage";
 import { probationMonthOptions, probationOptionLabel } from "@/lib/probation";
+import { contractorIncomeType } from "@/lib/service-contract";
 
 export interface ContractSnapshot {
   id: number;
@@ -151,11 +152,13 @@ export default function ContractEditForm({
         stage: f.stage,
         startDate: f.startDate,
         endDate: f.endDate || null,
-        isProbation: f.isProbation,
+        // 위탁 계약에는 수습이 없다(칸을 숨긴다 — 서버도 끈다)
+        isProbation: contractorNow ? false : f.isProbation,
         // 고른 때만 보낸다 — 손대지 않은 옛 계약의 저장값이 범위 검사에 걸려 수정이 막히지 않게
         ...(f.probationMonths !== contract.probationMonths ? { probationMonths: f.probationMonths } : {}),
         payScheme: f.payScheme,
-        incomeType: f.incomeType,
+        // 시급제·월급제 위탁은 사업소득(3.3%) — 서버도 같은 함수로 맞춘다
+        incomeType: contractorIncomeType({ payScheme: f.payScheme, isContractor: contractorNow, incomeType: f.incomeType }),
         baseWage: f.baseWage,
         positionAllow: f.positionAllow,
         mealAllow: f.mealAllow,
@@ -230,10 +233,13 @@ export default function ContractEditForm({
         </L>
         <L label="수습">
           {/* 개월은 그 계약에 저장된 값을 보여 준다 — 2개월로 서명한 옛 계약을 현행(3개월)으로 바꾸면
-              다시 뽑는 계약서가 서명본과 달라진다. 서명 전 계약만 현행으로 바꾼다. */}
+              다시 뽑는 계약서가 서명본과 달라진다. 서명 전 계약만 현행으로 바꾼다.
+              위탁 계약에는 수습이 없다 — 고를 것이 없다(서버도 끈다) */}
           <select
             className="input"
-            value={f.isProbation ? String(f.probationMonths) : "0"}
+            disabled={contractorNow}
+            title={contractorNow ? "위탁계약에는 수습 조항이 없습니다" : undefined}
+            value={f.isProbation && !contractorNow ? String(f.probationMonths) : "0"}
             onChange={(e) => {
               const v = Number(e.target.value);
               setF((p: any) => (v === 0 ? { ...p, isProbation: false } : { ...p, isProbation: true, probationMonths: v }));
@@ -256,9 +262,9 @@ export default function ContractEditForm({
         <L label="세무/보험">
           <select
             className="input"
-            value={ratioWorker ? "EMPLOYEE" : f.incomeType}
-            // 비율제 근로계약은 4대보험이 전제다(서버도 근로소득으로 맞춘다)
-            disabled={ratioWorker}
+            value={ratioWorker ? "EMPLOYEE" : f.payScheme !== "RATIO" && f.isContractor ? "FREELANCE" : f.incomeType}
+            // 비율제 근로계약은 4대보험이, 시급제·월급제 위탁은 3.3% 가 전제다(서버도 같은 값으로 맞춘다)
+            disabled={ratioWorker || (f.payScheme !== "RATIO" && !!f.isContractor)}
             // 수정에서는 세무구분만 바꾼다 — 식대는 건드리지 않는다(월급제는 칸에서 직접 고치고, 시급제는 칸이 없다)
             onChange={(e) => set("incomeType", e.target.value)}
           >
@@ -357,7 +363,15 @@ export default function ContractEditForm({
         <ContractorField
           checked={!!f.isContractor}
           payScheme={f.payScheme}
-          onChange={(v) => set("isContractor", v)}
+          onChange={(v) => setF((p: any) => ({ ...p, isContractor: v, ...(v ? { incomeType: "FREELANCE" } : {}) }))}
+          note={
+            f.isContractor !== contract.isContractor && f.payScheme !== "RATIO" ? (
+              <span className="text-amber-800">
+                이미 서명한 계약의 형태(근로 ↔ 위탁)를 고치면 다시 뽑는 계약서가 다른 서식으로 바뀝니다 — 서명본과
+                달라지므로, 형태를 바꾸는 것이면 조건 수정보다 <b>신규 계약 작성</b>이 맞습니다.
+              </span>
+            ) : undefined
+          }
         />
       )}
       {isMonthly && !f.isContractor && f.payScheme !== "RATIO" && (

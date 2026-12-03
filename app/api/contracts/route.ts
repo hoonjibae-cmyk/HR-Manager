@@ -8,6 +8,12 @@ import { parseProbationMonths, PROBATION_MONTHS } from "@/lib/probation";
 import { normalizeRatioTerms } from "@/lib/ratio-employee";
 import { resolveInsuredWage, insuredWageApplies, INSURED_WAGE_REQUIRED_MESSAGE } from "@/lib/insured-wage";
 import {
+  contractorIncomeType,
+  contractorProbation,
+  renewalContractorDefault,
+  serviceContractApplies,
+} from "@/lib/service-contract";
+import {
   resolveNonCompetePay,
   nonCompeteRequired,
   resolveNonCompeteRatio,
@@ -57,20 +63,35 @@ export async function POST(req: Request) {
     );
 
   const payScheme = body.payScheme || emp.payScheme;
-  // 완전비율제의 위탁/근로(4대보험)와 근로소득 상한 — 보내지 않으면 지금 카드(지배 계약)의 값을 잇는다
+  const askedIncome =
+    body.incomeType === "EMPLOYEE" || body.incomeType === "FREELANCE" ? body.incomeType : emp.incomeType;
+  // 완전비율제의 위탁/근로(4대보험)와 근로소득 상한 — 보내지 않으면 지금 카드(지배 계약)의 값을 잇는다.
+  // 위탁 체크칸을 보내지 않으면 *신규 계약 작성* 화면과 같은 기본값 — 지금 계약이 위탁이면 잇고, 조교팀의 3.3%
+  // 시급제 근로계약이면 위탁(위탁용역업무계약 — v1.76.0). 화면은 늘 값을 보낸다.
   const ratio = normalizeRatioTerms(
     {
       payScheme,
       ratioEmployee: body.ratioEmployee,
       ratioWageCap: body.ratioWageCap,
-      isContractor: body.isContractor != null ? !!body.isContractor : !!(emp as any).isContractor,
+      isContractor:
+        body.isContractor != null
+          ? !!body.isContractor
+          : renewalContractorDefault({
+              department: emp.department,
+              payScheme,
+              incomeType: askedIncome,
+              isContractor: (emp as any).isContractor,
+            }),
     },
     { ratioEmployee: (emp as any).ratioEmployee, ratioWageCap: (emp as any).ratioWageCap }
   );
   if (ratio.error) return NextResponse.json({ error: ratio.error }, { status: 400 });
-  const incomeType =
-    ratio.incomeType ??
-    (body.incomeType === "EMPLOYEE" || body.incomeType === "FREELANCE" ? body.incomeType : emp.incomeType);
+  // 시급제·월급제 위탁은 사업소득(3.3%)으로 맞춘다(엔진은 위탁이면 어차피 3.3% — 저장값부터 맞춰 둔다)
+  const incomeType = contractorIncomeType({
+    payScheme,
+    isContractor: ratio.isContractor,
+    incomeType: ratio.incomeType ?? askedIncome,
+  });
   const num = (v: any, fallback: number) =>
     v != null && v !== "" && !Number.isNaN(Number(v)) ? Number(v) : fallback;
   const numOrNull = (v: any, fallback: number | null) =>
@@ -168,7 +189,8 @@ export async function POST(req: Request) {
         incomeType,
         startDate,
         endDate,
-        isProbation: !!body.isProbation,
+        // 위탁 계약에는 수습이 없다(위탁계약서에 조항이 없고 수습 종료 알림도 위탁을 뺀다)
+        isProbation: contractorProbation(isContractor, !!body.isProbation),
         probationMonths: probation.value,
         baseWage: wage.baseWage,
         positionAllow: wage.positionAllow,
@@ -235,6 +257,9 @@ export async function POST(req: Request) {
           ? ` 3.3% 기준 시급 ${wage.baseWage.toLocaleString()}원 · 4대보험 기준 시급 ${iw.value.toLocaleString()}원.`
           : "") +
         (skipInsuredWage ? ` 조교팀 3.3% 계약이지만 4대보험 기준 시급 없이 작성했습니다(관리자 선택).` : "") +
+        (serviceContractApplies({ payScheme, isContractor, ratioEmployee })
+          ? ` 위탁용역업무계약(시급제 위탁)${(emp as any).isContractor ? "" : " — 근로계약에서 위탁으로 바꿔 작성"}.`
+          : "") +
         (closed.length ? ` 직전 계약 ${closed.length}건을 자동 종료했습니다.` : ""),
       meta: {
         contractId: contract.id,

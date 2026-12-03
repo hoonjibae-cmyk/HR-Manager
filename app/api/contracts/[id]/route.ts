@@ -14,6 +14,7 @@ import { resolveNonCompetePay, resolveNonCompeteRatio } from "@/lib/non-compete"
 import { parseProbationMonths } from "@/lib/probation";
 import { normalizeRatioTerms } from "@/lib/ratio-employee";
 import { resolveInsuredWage } from "@/lib/insured-wage";
+import { contractorIncomeType, contractorProbation } from "@/lib/service-contract";
 
 export const dynamic = "force-dynamic";
 
@@ -119,6 +120,19 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     // 비율제 근로계약은 4대보험이 전제다 — 세무구분을 근로소득으로 맞춘다
     if (ratio.incomeType && (data.incomeType ?? cur.incomeType) !== ratio.incomeType)
       data.incomeType = ratio.incomeType;
+    // 시급제·월급제 위탁은 사업소득(3.3%)이고 수습이 없다(v1.76.0 — lib/service-contract.ts). 엔진은 위탁이면 어차피
+    // 3.3% 로 처리하지만 저장값부터 맞춰 둔다. 수습은 위탁계약서에 조항이 없고 수습 종료 알림도 위탁을 뺀다.
+    if (ratio.isContractor) {
+      const income = contractorIncomeType({
+        payScheme: scheme,
+        isContractor: true,
+        incomeType: data.incomeType ?? cur.incomeType ?? owner?.incomeType ?? "EMPLOYEE",
+      });
+      if (income !== (data.incomeType ?? cur.incomeType)) data.incomeType = income;
+      // 보낸 값(data)이 먼저다 — 저장값만 보면 '수습 켬' 을 보낸 요청이 그대로 저장된다
+      const probation = data.isProbation ?? cur.isProbation;
+      if (contractorProbation(true, probation) !== probation) data.isProbation = false;
+    }
     const nc = resolveNonCompetePay({
       raw: "nonCompetePay" in body ? body.nonCompetePay : undefined,
       fallback: cur.nonCompetePay,

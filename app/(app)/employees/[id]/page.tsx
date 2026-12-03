@@ -4,7 +4,7 @@ import { prisma } from "@/lib/db";
 import { leaveSummaryFor } from "@/lib/repo";
 import { PageHeader, Pill } from "@/components/ui";
 import DocButton from "@/components/DocButton";
-import {terminationCertificateType,certificateBlockReason} from '@/lib/personnel-forms';
+import {terminationCertificateType,certificateBlockReason,isFormerEmployee} from '@/lib/personnel-forms';
 import NewContractForm from "@/components/NewContractForm";
 import ContractEditForm from "@/components/ContractEditForm";
 import {
@@ -36,7 +36,13 @@ import UnpaidLeaveCard from "@/components/UnpaidLeaveCard";
 import { spanDays, leaveKindOf, leavePayBasisOf } from "@/lib/unpaid-leave";
 import { leaveWageBasis } from "@/lib/payroll";
 import { unpaidImpactsOfEmployee } from "@/lib/unpaid-leave-service";
-import { insuredWageApplies, bizIncomeConfirmApplies, BIZ_INCOME_CONFIRM_NOTE } from "@/lib/insured-wage";
+import {
+  insuredWageApplies,
+  bizIncomeConfirmApplies,
+  bizIncomeFinalAsOf,
+  bizIncomeFinalBlock,
+  BIZ_INCOME_CONFIRM_NOTE,
+} from "@/lib/insured-wage";
 
 export const dynamic = "force-dynamic";
 
@@ -164,16 +170,39 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
   // 3.3%(사업소득)로 진행하는 **근로계약자** — 「사업소득세 신청 확인서」를 발급하는 대상(위탁계약 강사는 받지
   // 않는다). 보수 카드와 같은 계약으로 본다. 서버(genBizIncomeConfirm)도 같은 함수로 다시 막는다.
   const bizConfirm = bizIncomeConfirmApplies(terms);
+  // 계약 종료 시 확인서(v1.76.0) — **퇴사(예정)일 무렵의 계약**으로 3.3% 근로계약자인지 본다(서버와 같은 기준일 —
+  // 퇴직자는 마지막 계약, 퇴사 예정자는 지금 계약). 퇴사(예정)일이 비면 버튼을 잠그고 까닭을 적는다(같은 판정).
+  const finalShown = emp.resignDate
+    ? displayContract(emp.contracts, bizIncomeFinalAsOf(emp.resignDate, now)).contract
+    : shown;
+  const bizFinal = bizIncomeConfirmApplies(
+    finalShown
+      ? {
+          payScheme: paySchemeOf(finalShown.templateKey),
+          incomeType: finalShown.incomeType ?? emp.incomeType,
+          isContractor: finalShown.isContractor,
+          ratioEmployee: finalShown.ratioEmployee,
+        }
+      : terms
+  );
+  const bizFinalBlock = bizIncomeFinalBlock(emp);
+  // 이미 퇴직한 직원 — 계약 중 재확인·입사 시 양식은 뜻이 없어 계약 종료 시 확인서만 낸다(문서 발급 화면과 같다)
+  const formerEmp = isFormerEmployee(emp, todayYmd);
   // **조교팀**의 3.3% 시급제 근로계약 — 계약서 제4조에 4대보험 기준 시급을 함께 적는 계약(lib/insured-wage.ts)
   const insuredApplies = insuredWageApplies(emp.department, terms);
-  // 계약 중 재확인 확인서를 마지막으로 뽑은 날 — 누구에게 받았는지 헤아릴 때 쓴다(서명본은 인사서류함에 올린다)
-  const lastReconfirm = bizConfirm
-    ? await prisma.document.findFirst({
-        where: { employeeId: id, type: "CONFIRM_BIZ_INCOME_RE" },
-        orderBy: { createdAt: "desc" },
-        select: { createdAt: true },
-      })
-    : null;
+  // 확인서를 마지막으로 뽑은 날 — 누구에게 받았는지 헤아릴 때 쓴다(서명본은 인사서류함에 올린다)
+  const [lastReconfirm, lastFinal] =
+    bizConfirm || bizFinal
+      ? await Promise.all(
+          (["CONFIRM_BIZ_INCOME_RE", "CONFIRM_BIZ_INCOME_END"] as const).map((type) =>
+            prisma.document.findFirst({
+              where: { employeeId: id, type },
+              orderBy: { createdAt: "desc" },
+              select: { createdAt: true },
+            })
+          )
+        )
+      : [null, null];
   const isMonthlyScheme = terms.payScheme === "MONTHLY" || terms.payScheme === "INCENTIVE";
   const upcoming = emp.contracts
     .filter((c) => c.startDate > now)
@@ -581,7 +610,13 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
                   </div>
                   <div className="text-xs text-slate-400 mt-1">
                     {ymd(c.startDate)} ~ {c.endDate ? ymd(c.endDate) : "기한 없음"}
+                    {/* 위탁 계약에는 수습이 없다 — 옛 위탁 계약에 수습 표시가 남아 있어도 보이지 않는다 */}
                     {c.isProbation &&
+                      !isContractorContract({
+                        payScheme: paySchemeOf(c.templateKey),
+                        isContractor: c.isContractor,
+                        ratioEmployee: c.ratioEmployee,
+                      }) &&
                       (() => {
                         // 개월은 계약에 저장된 값 — 2026-11 이전 계약은 2개월, 이후 3개월
                         const pt = probationTimeline(c.startDate.toISOString().slice(0, 10), c.probationMonths);
@@ -795,31 +830,65 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
 
           {/* 사업소득세(3.3%) 신청 확인서 — 3.3% 로 진행하는 근로계약자에게만(위탁계약 강사 제외). 서버
               (genBizIncomeConfirm)도 같은 판정으로 다시 막는다. 이미 3.3% 로 진행 중인 직원(시급제 조교만이 아니라
-              일반 직원도)에게 계약 중간에 다시 받는 「계약 중 재확인」이 주 용도다. */}
-          {bizConfirm && (
+              일반 직원도)에게 계약 중간에 다시 받는 「계약 중 재확인」과, 퇴직 때 같은 문구로 다시 받는 「계약 종료 시」
+              (v1.76.0 — 퇴사(예정)일이 정해진 직원만)가 있다. 퇴직자에게는 계약 종료 시 확인서만 낸다. */}
+          {(bizConfirm || bizFinal) && (
             <div className="card p-5">
               <h2 className="font-bold text-slate-800 mb-1">3.3% 계약 확인서</h2>
               <p className="text-xs text-slate-500 mb-3 leading-relaxed break-keep">
-                사업소득세(3.3%) 원천징수가 <b>본인의 자의적인 요청</b>임을 계약 중간에 다시 확인받는 서류입니다. 4대보험
-                전환 시의 보험료(근로자 부담분)와 행정상 비용(가산세·과태료·세무 수수료)의 부담도 함께 적습니다.
+                사업소득세(3.3%) 원천징수가 <b>본인의 자의적인 요청</b>임을 계약 중간에, 그리고 <b>퇴직할 때</b> 다시
+                확인받는 서류입니다. 4대보험 전환 시의 보험료(근로자 부담분)와 행정상 비용(가산세·과태료·세무 수수료)의
+                부담도 함께 적습니다.
               </p>
               <div className="flex flex-col gap-2">
-                <DocButton
-                  endpoint="/api/documents/biz-income-confirm"
-                  body={{ employeeId: id, variant: "RECONFIRM" }}
-                  label="사업소득세 신청 확인서 — 계약 중 재확인"
-                />
-                <DocButton
-                  endpoint="/api/documents/biz-income-confirm"
-                  body={{ employeeId: id, variant: "INITIAL" }}
-                  label="입사 시 양식으로 발급"
-                  className="text-xs text-slate-500 font-semibold text-left"
-                />
+                {bizConfirm && !formerEmp && (
+                  <>
+                    <DocButton
+                      endpoint="/api/documents/biz-income-confirm"
+                      body={{ employeeId: id, variant: "RECONFIRM" }}
+                      label="사업소득세 신청 확인서 — 계약 중 재확인"
+                    />
+                    <DocButton
+                      endpoint="/api/documents/biz-income-confirm"
+                      body={{ employeeId: id, variant: "INITIAL" }}
+                      label="입사 시 양식으로 발급"
+                      className="text-xs text-slate-500 font-semibold text-left"
+                    />
+                  </>
+                )}
+                {bizFinal && (
+                  <DocButton
+                    endpoint="/api/documents/biz-income-confirm"
+                    body={{ employeeId: id, variant: "FINAL" }}
+                    label="사업소득세 신청 확인서 — 계약 종료 시"
+                    disabled={!!bizFinalBlock}
+                  />
+                )}
               </div>
+              {bizFinal && (
+                <p
+                  className={`text-[11px] mt-2 leading-relaxed break-keep ${
+                    bizFinalBlock ? "text-amber-700" : "text-slate-500"
+                  }`}
+                >
+                  {bizFinalBlock
+                    ? `계약 종료 시 확인서 — ${bizFinalBlock}`
+                    : `계약 종료 시 확인서 — 계약 중 재확인과 같은 문구로 퇴직일(${ymd(
+                        emp.resignDate
+                      )})을 적어 다시 받습니다.`}
+                </p>
+              )}
               <p className="text-[11px] text-slate-500 mt-3 leading-relaxed break-keep">
-                {lastReconfirm
-                  ? `계약 중 재확인 최근 발급 ${ymd(lastReconfirm.createdAt)}`
-                  : "계약 중 재확인을 아직 발급한 적이 없습니다"}
+                {[
+                  bizConfirm && !formerEmp
+                    ? lastReconfirm
+                      ? `계약 중 재확인 최근 발급 ${ymd(lastReconfirm.createdAt)}`
+                      : "계약 중 재확인을 아직 발급한 적이 없습니다"
+                    : "",
+                  bizFinal && lastFinal ? `계약 종료 시 확인서 최근 발급 ${ymd(lastFinal.createdAt)}` : "",
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
                 {" · 서명받은 원본은 아래 인사서류함에 올려 두세요."}
               </p>
               {insuredApplies && (
