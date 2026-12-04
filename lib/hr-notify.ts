@@ -10,9 +10,11 @@
 //  - **생일**은 지나면 뜻이 없다. 하루 늦은 축하는 안 하느니만 못하므로 **그날만** 본다.
 //    놓친 날을 따라잡지 않는다.
 //
-// 시각 판단은 모두 한국시간(KST) 기준 — `lib/scheduler.ts` 의 `kstParts` 를 쓴다.
+// 시각 판단은 모두 한국시간(KST) 기준 — `lib/schedule-time.ts` 의 `kstParts` 를 쓴다.
 
-import { kstParts, sameKstDay, type KstParts } from "./scheduler";
+// 시각 판단만 쓴다 — `./scheduler` 를 import 하면 그 파일이 끌어오는 메일·PDF 렌더(크로미움)까지 딸려 온다
+// (이 모듈을 쓰는 대시보드 함수에 60MB 브라우저 압축본이 실려 있었다).
+import { kstParts, sameKstDay, type KstParts } from "./schedule-time";
 import { probationTimeline } from "./probation";
 // 근무일 판정은 **급여명세서 예약 발송과 같은 함수**를 쓴다 — 각자 두면 언젠가 갈라진다
 import { isWorkday } from "./holidays";

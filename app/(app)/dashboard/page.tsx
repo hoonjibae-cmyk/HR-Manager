@@ -21,11 +21,27 @@ import { listHolidays } from "@/lib/holiday-service";
 import { listDayOffs } from "@/lib/dayoff-service";
 import { renewalAlerts, daysLabel, renewalKindLabel, RENEWAL_LEAD_DAYS } from "@/lib/renewal";
 import { upcomingBirthdays } from "@/lib/hr-notify";
+import { openHoldsSummary, type OpenHoldMonth } from "@/lib/payslip-hold-service";
+import { holdNamesText } from "@/lib/payslip-send";
 
 export const dynamic = "force-dynamic";
 
 /** 저장된 KST 벽시계를 그대로 읽는다 (앱 전체가 getUTC* 규칙) */
 const ymdUtc = (d: Date) => d.toISOString().slice(0, 10);
+
+/** 보류 줄 옆에 적는 말 — 예약 발송이 남았는지, 지났으면 직접 보내야 한다는 것 */
+function holdDueText(h: OpenHoldMonth): string {
+  switch (h.outlook.state) {
+    case "UPCOMING":
+      return `예약 자동발송 ${h.outlook.at ?? ""} 예정 — 그 전에 해제하면 함께 나갑니다`;
+    case "DUE":
+      return "예약 자동발송이 곧 실행됩니다";
+    case "PASSED":
+      return `예약 자동발송${h.outlook.at ? `(${h.outlook.at})` : ""}이 지났습니다 — 해제한 뒤 직접 발송해야 나갑니다`;
+    default:
+      return "자동발송 꺼짐 — 해제한 뒤 직접 발송해야 나갑니다";
+  }
+}
 
 export default async function Dashboard() {
   const now = new Date();
@@ -201,6 +217,12 @@ export default async function Dashboard() {
         .join(" · ") + (bdays.length > 3 ? ` 외 ${bdays.length - 3}명` : "")
     : undefined;
 
+  // 걸려 있는 명세서 발송 보류 — 못 읽어도 대시보드는 그대로 뜬다(표시만 빠진다)
+  const openHolds = await openHoldsSummary(now).catch((e: any) => {
+    console.error("[dashboard] 발송 보류 조회 실패:", e?.message ?? e);
+    return [] as OpenHoldMonth[];
+  });
+
   return (
     <div>
       <PageHeader
@@ -230,6 +252,41 @@ export default async function Dashboard() {
           accent={renewals.length ? "text-red-600" : ""}
         />
       </div>
+
+      {/* 명세서 발송 보류 — 걸려 있는 동안 첫 화면에 남긴다. 보류해 둔 것을 잊으면 그 사람은 명세서를
+          영영 못 받는다(예약 발송은 나머지에게 정상으로 나가고, 급여 화면은 마지막으로 본 달을 연다). */}
+      {openHolds.length > 0 && (
+        <div className="card p-4 mb-6 border-amber-200 bg-amber-50/60 text-sm text-amber-900">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+            <h2 className="font-bold break-keep">⏸ 명세서 발송 보류 중</h2>
+            <span className="text-xs text-amber-700 break-keep">해제하기 전에는 명세서가 나가지 않습니다</span>
+          </div>
+          <div className="space-y-1.5">
+            {openHolds.map((h) => (
+              <div key={`${h.year}-${h.month}`} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                <Link
+                  href={`/payroll?year=${h.year}&month=${h.month}`}
+                  className="font-semibold underline decoration-dotted underline-offset-2 whitespace-nowrap"
+                >
+                  {h.year}년 {h.month}월분 →
+                </Link>
+                <span className="break-keep">
+                  {[h.monthHold ? "전체 보류" : "", h.names.length ? `${h.names.length}명 (${holdNamesText(h.names, 6)})` : ""]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
+                <span
+                  className={`text-xs break-keep ${
+                    h.outlook.state === "UPCOMING" || h.outlook.state === "DUE" ? "text-amber-700" : "text-rose-700 font-semibold"
+                  }`}
+                >
+                  {holdDueText(h)}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="mb-6">
         <PayrollTrendChart records={trendRecords} />

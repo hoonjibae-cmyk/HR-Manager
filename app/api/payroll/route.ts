@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { isAuthed } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { unpaidFlagsFor } from "@/lib/unpaid-leave-service";
+import { payslipHoldsFor } from "@/lib/payslip-hold-service";
+import { formatKst } from "@/lib/schedule-time";
 
 export const dynamic = "force-dynamic";
 
@@ -28,5 +30,22 @@ export async function GET(req: Request) {
     select: { employeeId: true, confirmedBy: true, confirmedAt: true, importedAt: true, calculatedAt: true, studentCount: true, units: true },
   });
   const reviews = new Map(receipts.map(r => [r.employeeId, r]));
-  return NextResponse.json(recs.map((r) => ({ ...r, unpaid: flags.get(r.id) ?? null, studentCardReview: reviews.get(r.employeeId) ?? null })));
+  // 명세서 발송 보류(개인) — 행에 표시한다. 발송 판정은 서버가 다시 하므로(lib/email.ts) 여기서 못 읽어도
+  // 보류가 뚫리지는 않는다 — 표시만 빠진다. 이미 발송된 행에는 붙이지 않는다(나간 명세서를 '보류 중' 으로 적지 않는다).
+  const holds = await payslipHoldsFor(year, month).catch((e: any) => {
+    console.error("[payroll] 발송 보류 조회 실패:", e?.message ?? e);
+    return null;
+  });
+  const holdOf = (r: { employeeId: number; status: string }) => {
+    const h = r.status === "SENT" ? undefined : holds?.people.get(r.employeeId);
+    return h ? { reason: h.reason, by: h.by, at: formatKst(h.at) } : null;
+  };
+  return NextResponse.json(
+    recs.map((r) => ({
+      ...r,
+      unpaid: flags.get(r.id) ?? null,
+      studentCardReview: reviews.get(r.employeeId) ?? null,
+      sendHold: holdOf(r),
+    }))
+  );
 }

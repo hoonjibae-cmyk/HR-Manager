@@ -24,7 +24,16 @@ import {
   payoutTotals,
   type PayoutSuggestion,
 } from "@/lib/leave-payout";
-import { planPayslipSend, sendConfirmText, nothingToSendNotice, payslipEmailOf } from "@/lib/payslip-send";
+import {
+  planPayslipSend,
+  sendConfirmText,
+  nothingToSendNotice,
+  payslipEmailOf,
+  planHoldChange,
+  holdNamesText,
+  releaseGuidanceText,
+  holdOutlookNote,
+} from "@/lib/payslip-send";
 import {
   useTableSort,
   useStoredState,
@@ -92,6 +101,11 @@ interface Rec {
   /** 그 달 재직 기간이 없는데 관리자가 직접 올린 행 — 배치 산정이 내리지 않는다 */
   manualAdd?: boolean;
   /**
+   * 명세서 발송 보류(개인) — 걸려 있으면 해제하기 전까지 예약 자동발송·전체 발송·선택 발송 어디로도 나가지 않는다.
+   * 서버가 붙인다(lib/payslip-hold-service.ts). 발송된 행에는 붙지 않는다.
+   */
+  sendHold?: { reason: string | null; by: string | null; at: string } | null;
+  /**
    * 휴직·휴업 표시(서버가 붙인다 — lib/unpaid-leave-service.ts). `applied` 는 이 기록을 산정할 때 쓴 휴직·휴업
    * (유급이면 유급휴직 급여·휴업수당 금액까지), `stale` 은 **산정한 뒤에 등록이 바뀌어 다시 산정해야 한다**는 뜻이다
    * (날짜가 같아도 구분·비율·금액이 다르면 잡힌다). `word` 는 무엇이라 부를지 — 무급휴직·유급휴직·휴업, 섞이면
@@ -120,6 +134,20 @@ interface Rec {
     workEmail?: string | null;
   };
 }
+
+/** 그 달의 명세서 발송 보류 현황 — 서버(lib/payslip-hold-service.ts 의 holdOverview)가 준다 */
+interface HoldOverview {
+  /** 그 달 전체 보류 — 예약 자동발송을 건너뛰고 전체 발송을 막는다(골라 보내는 것은 된다) */
+  monthHold: { reason: string | null; by: string | null; at: string } | null;
+  /** 개인 보류(발송된 사람 제외). `onSheet` 가 거짓이면 이 달 시트에 행이 없다 */
+  people: { employeeId: number; name: string; reason: string | null; by: string | null; at: string; onSheet: boolean }[];
+  /** 이 달분 예약 자동발송이 남았는가 — OFF | UPCOMING | DUE | PASSED */
+  outlook: { state: string; at: string | null; text: string };
+}
+
+/** 보류 표시의 툴팁 — 왜·누가·언제 */
+const holdTitle = (h: { reason: string | null; by: string | null; at: string }) =>
+  [h.reason ? `사유: ${h.reason}` : "사유 없음", [h.by, h.at].filter(Boolean).join(" · ")].filter(Boolean).join("\n");
 
 /** 시트에 없는 직원 — 수동 추가 후보 */
 interface Candidate {
@@ -221,12 +249,30 @@ const SORT_LABELS: Record<string, string> = {
   status: "상태",
 };
 
-export default function PayrollClient({ today }: { today: string }) {
+export default function PayrollClient({
+  today,
+  open,
+}: {
+  today: string;
+  /** 주소(`?year=&month=`)로 지목해 들어온 달 — 대시보드의 발송 보류 줄이 건다. 없으면 마지막으로 보던 달 */
+  open?: { year: number; month: number } | null;
+}) {
   // 마지막으로 보던 연·월을 기억한다 — 급여 작업은 한 달을 며칠에 걸쳐 여러 번 드나들며 한다
   const [period, setPeriod] = useStoredState("payroll.period", {
     year: now.getFullYear(),
     month: now.getMonth() + 1,
   });
+  // 주소로 지목한 달이 기억해 둔 달보다 앞선다. 기억값을 얹는 이펙트(useStoredState) **뒤에** 두어야 이긴다.
+  // 한 번 열고 나면 주소에서 지운다 — 남겨 두면 새로고침할 때마다 그 달로 되돌아가 달을 바꿔도 소용없다.
+  useEffect(() => {
+    if (!open) return;
+    setPeriod(open);
+    try {
+      window.history.replaceState(null, "", window.location.pathname);
+    } catch {}
+    // 처음 한 번만 — open 은 서버가 준 값이라 바뀌지 않는다
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const { year, month } = period;
   const setYear = (y: number) => setPeriod((p) => ({ ...p, year: y }));
   const setMonth = (m: number) => setPeriod((p) => ({ ...p, month: m }));
@@ -241,6 +287,11 @@ export default function PayrollClient({ today }: { today: string }) {
   const [busy, setBusy] = useState("");
   const [openDedId, setOpenDedId] = useState<number | null>(null);
   const [unlockRec, setUnlockRec] = useState<Rec | null>(null);
+  /** 그 달의 명세서 발송 보류 현황 — 못 읽으면 null(행의 보류 표시는 급여 목록에 실려 오므로 그대로 뜬다) */
+  const [holdInfo, setHoldInfo] = useState<HoldOverview | null>(null);
+  const [holdError, setHoldError] = useState("");
+  /** 보류 창 — `rows` 는 보류할 직원(비면 '이 달 전체' 만 고를 수 있다) */
+  const [holdModal, setHoldModal] = useState<{ rows: Rec[] } | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   /** 그 달에 연차기간이 끝나거나 퇴사하는 직원 — 미사용 연차수당을 넣을지 사람이 정한다 */
   const [payout, setPayout] = useState<PayoutSuggestion[]>([]);
@@ -272,10 +323,19 @@ export default function PayrollClient({ today }: { today: string }) {
   const load = useCallback(async () => {
     const seq = ++loadSeq.current;
     setLoading(true);
-    const [res,revenueRes] = await Promise.all([fetch(`/api/payroll?year=${year}&month=${month}`),fetch(`/api/payroll/revenue-review?year=${year}&month=${month}`).catch(()=>null)]);
+    const [res,revenueRes,holdRes] = await Promise.all([
+      fetch(`/api/payroll?year=${year}&month=${month}`),
+      fetch(`/api/payroll/revenue-review?year=${year}&month=${month}`).catch(()=>null),
+      // 발송 보류 현황 + 이 달분 예약 자동발송이 남았는지 — 못 읽어도 급여 화면은 그대로 뜬다
+      fetch(`/api/payroll/send-hold?year=${year}&month=${month}`).catch(()=>null),
+    ]);
     const data = res.ok ? await res.json() : [];
     const revenueData=revenueRes?.ok?await revenueRes.json().catch(()=>null):null;
+    const holdData: HoldOverview | null = holdRes?.ok ? await holdRes.json().catch(() => null) : null;
     if (seq !== loadSeq.current) return;
+    setHoldInfo(holdData);
+    // 못 읽었으면 알린다 — 전체 보류가 걸려 있어도 화면에는 안 보이게 된다(발송은 서버가 다시 막는다)
+    setHoldError(holdData ? "" : "발송 보류 상태를 불러오지 못했습니다. 새로고침해 주세요.");
     setRevenueTeachers(revenueData?.teachers || []);
     setRevenueError(revenueData?'':'매출 검토 상태를 불러오지 못했습니다. 새로고침해 주세요.');
     setRecs(data);
@@ -510,7 +570,8 @@ export default function PayrollClient({ today }: { today: string }) {
    * 발송은 되돌릴 수 없어 그때는 이미 늦다.
    */
   async function sendEmails(selective: boolean) {
-    const plan = planPayslipSend(sendCandidates, selective ? selected : null);
+    // 발송 보류를 함께 가린다 — 개인 보류는 골라도 빠지고, 이 달 전체 보류는 전체 발송을 통째로 막는다
+    const plan = planPayslipSend(sendCandidates, selective ? selected : null, { monthHold });
 
     const text = sendConfirmText(plan, year, month, { selective });
     if (!text) {
@@ -538,7 +599,11 @@ export default function PayrollClient({ today }: { today: string }) {
           (j.skippedSentNames?.length
             ? `\n\n이미 발송되어 제외: ${j.skippedSentNames.join(", ")}`
             : "") +
-          (j.noEmailNames?.length ? `\n메일 주소가 없어 발송 못 함: ${j.noEmailNames.join(", ")}` : "")
+          (j.noEmailNames?.length ? `\n메일 주소가 없어 발송 못 함: ${j.noEmailNames.join(", ")}` : "") +
+          // 확인창을 띄운 뒤에 다른 사람이 건 보류도 서버가 다시 가린다 — 누가 빠졌는지 알린다
+          (j.heldNames?.length
+            ? `\n⏸ 발송 보류로 제외: ${holdNamesText(j.heldNames, 15)}\n   → 보류를 해제해야 나갑니다.`
+            : "")
         : `발송 실패: ${j.error || "SMTP 설정을 확인하세요"}`
     );
     setBusy("");
@@ -558,9 +623,68 @@ export default function PayrollClient({ today }: { today: string }) {
         status: r.status,
         splitIncome: !!recordSplit(r).biz || r.incomeType==='FREELANCE' && (r.nonCompeteP || 0)>0,
         nonCompete: (r.nonCompeteP || 0)>0,
+        hold: !!r.sendHold,
       })),
     [recs]
   );
+
+  /** 이 달 전체 발송 보류가 걸려 있는가 */
+  const monthHold = !!holdInfo?.monthHold;
+
+  /**
+   * 고른 행 중 **보류를 걸 수 있는 행**과 **풀 수 있는 행** — 서버와 같은 함수(planHoldChange)로 가린다.
+   * 버튼이 적는 인원과 실제로 바뀌는 인원이 다르면 그 버튼을 못 믿는다(발송된 행은 보류하지 않는다).
+   */
+  const selHold = React.useMemo(() => {
+    const rows = recs.filter((r) => selected.includes(r.id));
+    const cand = rows.map((r) => ({ id: r.id, name: r.employee.name, status: r.status, hold: !!r.sendHold }));
+    const pick = (ids: number[]) => rows.filter((r) => ids.includes(r.id));
+    return {
+      toHold: pick(planHoldChange(cand, "HOLD").apply.map((c) => c.id)),
+      toRelease: pick(planHoldChange(cand, "RELEASE").apply.map((c) => c.id)),
+    };
+  }, [recs, selected]);
+
+  /**
+   * 발송 보류 해제 — 전체(`MONTH`) · 지목한 사람(`PEOPLE`) · 개인 보류 전부(`ALL_PEOPLE`).
+   *
+   * **풀면 어떻게 되는지를 확인창에 먼저 적는다** — 예약 발송이 남았으면 거기에 포함되고, 이미 지났으면
+   * 자동으로 나가지 않아 직접 보내야 한다. 그 말을 안 하면 저절로 나갈 줄 알고 기다린다.
+   */
+  async function releaseHold(
+    scope: "MONTH" | "PEOPLE" | "ALL_PEOPLE",
+    people: { employeeId: number; name: string }[] = []
+  ) {
+    const guidance = releaseGuidanceText(holdInfo?.outlook, { monthStillHeld: scope !== "MONTH" && monthHold });
+    const head =
+      scope === "MONTH"
+        ? `${year}년 ${month}월분 명세서 전체 발송 보류를 해제합니다.`
+        : `${people.length}명의 명세서 발송 보류를 해제합니다.\n  · ${holdNamesText(people.map((x) => x.name), 15)}`;
+    // 전체 보류만 풀면 개인 보류는 그대로 남는다 — 다 풀린 줄 알지 않게 적는다
+    const still =
+      scope === "MONTH" && (holdInfo?.people.length ?? 0) > 0
+        ? `\n\n개인 보류 ${holdInfo!.people.length}명은 그대로 남습니다 — 따로 해제해야 나갑니다.`
+        : "";
+    if (!confirm(`${head}\n\n해제하면: ${guidance}${still}`)) return;
+    setBusy("hold");
+    const res = await fetch("/api/payroll/send-hold", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        year,
+        month,
+        action: "RELEASE",
+        scope,
+        ...(scope === "PEOPLE" ? { employeeIds: people.map((x) => x.employeeId) } : {}),
+      }),
+    });
+    const j = await res.json().catch(() => ({}));
+    setBusy("");
+    if (!res.ok) return alert("보류 해제 실패: " + (j.error || ""));
+    // 확인창에 적은 안내와 서버의 답이 다르면(그 사이에 예약 발송이 지나갔다 등) 서버의 답을 다시 보여 준다
+    if (!j.released || j.guidance !== guidance) alert(j.message || "해제할 보류가 없습니다.");
+    await load();
+  }
 
   async function uploadTimesheet(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -696,9 +820,14 @@ export default function PayrollClient({ today }: { today: string }) {
    * 확인창은 24명이 된다. 버튼이 약속한 것과 실제로 하는 일이 다르면 그 버튼을 못 믿는다.
    */
   const selPlan = React.useMemo(
-    () => planPayslipSend(sendCandidates, selected),
-    [sendCandidates, selected]
+    () => planPayslipSend(sendCandidates, selected, { monthHold }),
+    [sendCandidates, selected, monthHold]
   );
+
+  /** 아직 발송되지 않은 행 수 — 예약 자동발송 안내가 '몇 명에게 나가는지' 를 적는 데 쓴다(그 달 전체 기준) */
+  const unsentCount = recs.filter((r) => r.status !== "SENT").length;
+  const heldPeople = holdInfo?.people ?? [];
+  const outlook = holdInfo?.outlook ?? null;
 
   /**
    * 지금 보이는 행의 소계 — 표 맨 아래에 붙여 둔다.
@@ -766,9 +895,12 @@ export default function PayrollClient({ today }: { today: string }) {
           <input type="file" accept=".xlsx,.xls" className="hidden" onChange={uploadIncentive} />
         </label>
         <div className="flex-1" />
-        {/* 산정이 끝난 뒤에 쓰는 것들 — 좁아져도 셋이 함께 줄바꿈되게 묶어 둔다 */}
-        {recs.length > 0 && (
-          <div className="flex flex-wrap gap-2">
+        {/* 산정이 끝난 뒤에 쓰는 것들 — 좁아져도 셋이 함께 줄바꿈되게 묶어 둔다.
+            발송 보류 버튼은 **급여 기록이 없는 달에도** 보여야 한다 — 기록이 없으면 예약 발송이 직전에
+            자동 산정해 보내므로, 「아직 산정도 못 했다」 는 달이 전체 보류가 가장 필요한 달이다. */}
+        <div className="flex flex-wrap gap-2">
+          {recs.length > 0 && (
+          <>
             <button
               className="btn-outline"
               onClick={exportForTax}
@@ -829,6 +961,60 @@ export default function PayrollClient({ today }: { today: string }) {
             <button className="btn-outline" onClick={() => sendEmails(false)} disabled={!!busy}>
               {busy === "email" ? "발송 중…" : "명세서 이메일 발송"}
             </button>
+          </>
+          )}
+          {/* 고른 행에 보류 중인 사람이 있을 때만 — 풀 사람을 체크해 한꺼번에 푼다 */}
+          {selHold.toRelease.length > 0 && (
+            <button
+              className="btn-outline"
+              onClick={() =>
+                releaseHold(
+                  "PEOPLE",
+                  selHold.toRelease.map((r) => ({ employeeId: r.employeeId, name: r.employee.name }))
+                )
+              }
+              disabled={!!busy}
+              title="체크한 직원 중 보류 중인 사람의 발송 보류를 풉니다"
+            >
+              ▶ 선택 {selHold.toRelease.length}명 보류 해제
+            </button>
+          )}
+          <button
+            className="btn-outline"
+            onClick={() => setHoldModal({ rows: selHold.toHold })}
+            disabled={!!busy}
+            title="급여 계산이 끝나지 않은 직원(또는 이 달 전체)의 명세서가 예약 자동발송으로 나가지 않게 붙잡아 둡니다"
+          >
+            {selHold.toHold.length > 0 ? `⏸ 선택 ${selHold.toHold.length}명 발송 보류` : "⏸ 발송 보류"}
+          </button>
+        </div>
+        {/* 이 달분 명세서가 언제 자동으로 나가는가 — 보류가 걸려 있으면 아래 보류 줄이 대신 적는다.
+            기록이 없는 달은 따로 적는다: 그대로 두면 예약 발송이 직전에 산정해서 보낸다. */}
+        {outlook && !monthHold && heldPeople.length === 0 && (outlook.state === "UPCOMING" || outlook.state === "DUE") && (
+          <div className="w-full text-[11px] text-slate-400 break-keep">
+            📧 {outlook.text}
+            {recs.length === 0 ? (
+              <>
+                {" "}— 급여 기록이 없으면 <b>발송 직전에 자동으로 산정해서 보냅니다</b>. 그때까지 계산을 마치지 못할 것
+                같으면 <b>⏸ 발송 보류</b>(이 달 전체)를 걸어 두세요.
+              </>
+            ) : (
+              <>
+                {" "}· 미발송 {unsentCount}명에게 나갑니다 — 계산이 끝나지 않은 직원은 <b>⏸ 발송 보류</b>로 붙잡아 둘 수
+                있습니다.
+              </>
+            )}
+          </div>
+        )}
+        {/* 예약 발송이 지나갔는데 아직 안 나간 명세서가 있다 — 저절로 나가지 않는다는 것을 적는다 */}
+        {outlook && !monthHold && heldPeople.length === 0 && outlook.state === "PASSED" && unsentCount > 0 && (
+          <div className="w-full text-[11px] text-amber-700 break-keep">
+            📧 {outlook.text} · 미발송 {unsentCount}명
+          </div>
+        )}
+        {holdError && (
+          <div role="alert" className="w-full text-[11px] text-amber-700">
+            {holdError}
           </div>
         )}
       </div>
@@ -1013,6 +1199,74 @@ export default function PayrollClient({ today }: { today: string }) {
               <div className={`stat-num ${cls}`}>{value}</div>
             </div>
           ))}
+        </div>
+      )}
+
+      {/* 명세서 발송 보류 — 누가(또는 이 달 전체가) 붙잡혀 있는지 늘 위에 적는다. 행의 표시는 스크롤해야
+          보이고, 보류해 둔 것을 잊으면 그 사람은 명세서를 영영 못 받는다. 급여 기록이 없는 달에도 뜬다. */}
+      {(monthHold || heldPeople.length > 0) && (
+        <div className="card p-3 mb-5 border-amber-200 bg-amber-50/60 text-sm text-amber-900">
+          {holdInfo?.monthHold && (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="break-keep">
+                <b>
+                  ⏸ {year}년 {month}월분 명세서 발송 전체 보류 중
+                </b>
+                {holdInfo.monthHold.reason && <> — {holdInfo.monthHold.reason}</>}
+              </span>
+              <span className="text-xs text-amber-700 whitespace-nowrap">
+                {[holdInfo.monthHold.by, holdInfo.monthHold.at].filter(Boolean).join(" · ")}
+              </span>
+              <button className="btn-outline py-1 text-xs" onClick={() => releaseHold("MONTH")} disabled={!!busy}>
+                전체 보류 해제
+              </button>
+              <div className="w-full text-xs text-amber-800/90 break-keep">
+                예약 자동발송을 건너뛰고 <b>명세서 이메일 발송</b>(전체)도 막혀 있습니다. 계산이 끝난 직원만 먼저
+                보내려면 표에서 체크해 <b>선택한 N명에게 발송</b>을 누르세요.
+              </div>
+            </div>
+          )}
+          {heldPeople.length > 0 && (
+            <div className={monthHold ? "mt-2 pt-2 border-t border-amber-200" : undefined}>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span className="break-keep">
+                  <b>⏸ 발송 보류 {heldPeople.length}명</b> — 해제하기 전에는 예약 자동발송·전체 발송·선택 발송
+                  어디로도 나가지 않습니다
+                </span>
+                <button
+                  className="btn-outline py-1 text-xs"
+                  onClick={() => releaseHold("ALL_PEOPLE", heldPeople)}
+                  disabled={!!busy}
+                >
+                  모두 해제
+                </button>
+              </div>
+              {/* 이름마다 ✕ 로 한 명씩 푼다 — 시트에 행이 없는 사람(기록이 지워진 경우)은 여기서만 풀 수 있다 */}
+              <div className="flex flex-wrap gap-1.5 mt-1.5 max-h-20 overflow-auto">
+                {heldPeople.map((h) => (
+                  <span
+                    key={h.employeeId}
+                    className="pill bg-white border border-amber-200 text-amber-900 text-[11px] whitespace-nowrap"
+                    title={holdTitle(h)}
+                  >
+                    {h.name}
+                    {!h.onSheet && <span className="text-amber-600"> (시트에 없음)</span>}
+                    <button
+                      className="ml-1 text-amber-500 hover:text-rose-600"
+                      onClick={() => releaseHold("PEOPLE", [h])}
+                      disabled={!!busy}
+                      title={`${h.name} 보류 해제`}
+                      aria-label={`${h.name} 보류 해제`}
+                    >
+                      ✕
+                    </button>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+          {/* 이 달분 예약 자동발송이 남았는지 — 지났으면 풀어도 저절로 나가지 않는다 */}
+          <div className="text-xs text-amber-800/80 mt-1.5 break-keep">{holdOutlookNote(outlook)}</div>
         </div>
       )}
 
@@ -1219,6 +1473,8 @@ export default function PayrollClient({ today }: { today: string }) {
                       title={
                         r.status === "SENT"
                           ? "이미 발송돼 잠긴 기록입니다 — «🔓 발송 잠금 해제» 를 먼저 거치세요"
+                          : r.sendHold
+                            ? `${r.employee.name} — 발송 보류 중입니다. 골라도 나가지 않습니다(보류를 해제해야 나갑니다)`
                           : payslipEmailOf(r.employee)
                             ? `${r.employee.name} <${payslipEmailOf(r.employee)}>`
                             : `${r.employee.name} — 메일 주소가 없어 발송되지 않습니다`
@@ -1468,6 +1724,33 @@ export default function PayrollClient({ today }: { today: string }) {
                         정정 {r.reissueCount}차
                       </div>
                     )}
+                    {/* 명세서 발송 보류 — 걸려 있으면 표시(「보류 중」)와 해제, 아니면 거는 길(「보류하기」). 두 글자를
+                        같게 두지 않는다 — 걸린 줄 알거나 안 걸린 줄 안다. 발송된 행은 붙잡을 것이 없다. */}
+                    {r.status !== "SENT" &&
+                      (r.sendHold ? (
+                        <div className="mt-0.5 flex items-center gap-1">
+                          <span className="pill bg-amber-100 text-amber-800 text-[10px]" title={holdTitle(r.sendHold)}>
+                            ⏸ 발송 보류 중
+                          </span>
+                          <button
+                            className="text-[10px] text-slate-400 hover:text-emerald-700 underline decoration-dotted underline-offset-2"
+                            onClick={() => releaseHold("PEOPLE", [{ employeeId: r.employeeId, name: r.employee.name }])}
+                            disabled={!!busy}
+                            title="보류를 풀어 다시 발송 대상에 넣습니다"
+                          >
+                            해제
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          className="mt-0.5 block text-[10px] text-slate-400 hover:text-amber-700 underline decoration-dotted underline-offset-2"
+                          onClick={() => setHoldModal({ rows: [r] })}
+                          disabled={!!busy}
+                          title="급여 계산이 끝나지 않았으면 이 직원의 명세서가 예약 자동발송·전체 발송으로 나가지 않게 붙잡아 둡니다"
+                        >
+                          ⏸ 보류하기
+                        </button>
+                      ))}
                     {/* 발송된 기록은 잠긴다. 되돌리기 어려운 작업이라 평소에는 버튼을 숨기고,
                         상태 필터를 '발송완료' 로 좁혀 **정정하러 들어왔을 때만** 보여준다. */}
                     {r.status === "SENT" && filter.status.includes("SENT") && (
@@ -1542,6 +1825,15 @@ export default function PayrollClient({ today }: { today: string }) {
             푼 뒤에 고쳐 다시 보내면 메일 제목에 <b>[정정]</b>이, 명세서에 <b>정정 발급</b>과 최초 발급일이 찍혀
             직원이 받은 두 통 중 어느 것이 최종본인지 드러납니다.
             세무사무소 제출자료·은행 이체 파일을 이미 넘겼다면 <b>그쪽도 다시 받아 전달</b>해야 합니다.
+          </p>
+          <p>
+            · <b>발송 보류</b>: 급여 계산이 예약 발송일까지 끝나지 않을 것 같으면 행의 <b>⏸ 보류하기</b>(여러 명은
+            체크한 뒤 위의 <b>⏸ 선택 N명 발송 보류</b>)로 그 직원의 명세서를 붙잡아 둡니다. 보류한 명세서는
+            <b> 해제하기 전까지</b> 예약 자동발송·전체 발송·선택 발송 어디로도 나가지 않습니다.
+            <b> 이 달 전체</b>를 보류하면 예약 자동발송을 건너뛰고 전체 발송이 막히며(체크해서 골라 보내는 것은
+            됩니다), 급여를 아직 산정하지 않은 달에도 걸 수 있습니다. 보류는 명세서 메일만 붙잡으므로 산정·공제
+            수정·세무 자료·이체 파일은 그대로 됩니다. 예약 발송이 지나간 뒤에 해제한 명세서는
+            <b> 자동으로 나가지 않으니</b> 직접 발송하세요.
           </p>
           <p>
             · <b>추가h</b>: 평일 소정근로 외·토요일 근무 중 <b>1일 8h·주 40h 이내</b>(법내연장) → 가산 없음(통상시급×1.0) &nbsp;
@@ -1621,6 +1913,20 @@ export default function PayrollClient({ today }: { today: string }) {
           </p>
         </div>
         </details>
+      )}
+      {holdModal && (
+        <HoldModal
+          year={year}
+          month={month}
+          rows={holdModal.rows}
+          monthHeld={monthHold}
+          outlook={outlook}
+          onClose={() => setHoldModal(null)}
+          onDone={async () => {
+            setHoldModal(null);
+            await load();
+          }}
+        />
       )}
       {unlockRec && (
         <UnlockModal
@@ -1815,6 +2121,161 @@ function AddEmployeeModal({
           </button>
           <button className="btn-primary" onClick={submit} disabled={saving || !picked.length}>
             {saving ? "추가 중…" : "시트에 추가"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 명세서 발송 보류 창 — 고른 직원, 또는 그 달 전체.
+ *
+ * 급여 계산이 예약 발송일(매달 7일)까지 끝나지 않는 달이 있다. 그대로 두면 계산이 덜 끝난 명세서가
+ * 자동으로 나가 잠긴다(발송은 되돌릴 수 없다). 그래서 **거는 창에서 무엇이 막히고, 풀면 어떻게 되는지**를
+ * 먼저 적는다 — 특히 예약 발송이 지나간 뒤에 푼 보류는 저절로 나가지 않는다.
+ */
+function HoldModal({
+  year,
+  month,
+  rows,
+  monthHeld,
+  outlook,
+  onClose,
+  onDone,
+}: {
+  year: number;
+  month: number;
+  /** 보류할 직원(발송 전 · 보류 중이 아닌 행). 비면 '이 달 전체' 만 고를 수 있다 */
+  rows: Rec[];
+  /** 이미 그 달 전체 보류가 걸려 있는가 */
+  monthHeld: boolean;
+  outlook: HoldOverview["outlook"] | null;
+  onClose: () => void;
+  onDone: () => Promise<void>;
+}) {
+  const [scope, setScope] = useState<"PEOPLE" | "MONTH">(rows.length ? "PEOPLE" : "MONTH");
+  const [reason, setReason] = useState("");
+  const [saving, setSaving] = useState(false);
+  const ok = scope === "PEOPLE" ? rows.length > 0 : !monthHeld;
+
+  async function submit() {
+    if (!ok) return;
+    setSaving(true);
+    const res = await fetch("/api/payroll/send-hold", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        year,
+        month,
+        action: "HOLD",
+        scope,
+        ...(scope === "PEOPLE" ? { employeeIds: rows.map((r) => r.employeeId) } : {}),
+        reason: reason.trim(),
+      }),
+    });
+    const j = await res.json().catch(() => ({}));
+    setSaving(false);
+    if (!res.ok) return alert("보류 실패: " + (j.error || ""));
+    // 그 사이에 이미 발송됐거나 이미 보류 중이던 사람이 있으면 알린다(조용히 빼지 않는다)
+    if (j.already === true || j.already?.length || j.sent?.length) alert(j.message);
+    await onDone();
+  }
+
+  const box = (on: boolean, disabled: boolean) =>
+    `flex gap-2 rounded border p-3 text-sm ${on ? "border-brand-300 bg-brand-50/40" : "border-slate-200"} ${
+      disabled ? "opacity-50 cursor-not-allowed" : "cursor-pointer"
+    }`;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4" onClick={onClose}>
+      <div
+        className="card w-full max-w-lg p-5 bg-white max-h-[85vh] overflow-auto"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h3 className="font-bold text-slate-800 mb-1">
+          ⏸ 명세서 발송 보류 — {year}년 {month}월분
+        </h3>
+        <p className="text-xs text-slate-500 mb-3 break-keep">
+          급여 계산이 끝나지 않은 명세서가 자동으로 나가지 않게 붙잡아 둡니다. 해제하기 전까지 나가지 않습니다.
+        </p>
+
+        <div className="space-y-2 mb-3">
+          <label className={box(scope === "PEOPLE", rows.length === 0)}>
+            <input
+              type="radio"
+              name="hold-scope"
+              className="mt-0.5"
+              checked={scope === "PEOPLE"}
+              disabled={rows.length === 0}
+              onChange={() => setScope("PEOPLE")}
+            />
+            <span className="min-w-0">
+              <b>선택한 직원 {rows.length}명</b>
+              <span className="block text-xs text-slate-500 mt-0.5 break-keep">
+                {rows.length
+                  ? holdNamesText(rows.map((r) => r.employee.name), 12)
+                  : "표에서 직원을 체크한 뒤 다시 누르거나, 행의 «⏸ 보류하기» 를 누르세요."}
+              </span>
+              {rows.length > 0 && (
+                <span className="block text-xs text-slate-500 mt-0.5 break-keep">
+                  이 직원의 명세서는 예약 자동발송·전체 발송·선택 발송 <b>어디로도</b> 나가지 않습니다.
+                </span>
+              )}
+            </span>
+          </label>
+          <label className={box(scope === "MONTH", monthHeld)}>
+            <input
+              type="radio"
+              name="hold-scope"
+              className="mt-0.5"
+              checked={scope === "MONTH"}
+              disabled={monthHeld}
+              onChange={() => setScope("MONTH")}
+            />
+            <span className="min-w-0">
+              <b>이 달 전체</b>
+              <span className="block text-xs text-slate-500 mt-0.5 break-keep">
+                {monthHeld
+                  ? "이미 전체 보류 중입니다."
+                  : "예약 자동발송을 건너뛰고 «명세서 이메일 발송»(전체)을 막습니다. 계산이 끝난 직원만 체크해 골라 보내는 것은 됩니다. 아직 급여를 산정하지 않은 달에도 걸 수 있습니다(자동 산정·발송을 하지 않습니다)."}
+              </span>
+            </span>
+          </label>
+        </div>
+
+        <div className="rounded border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 space-y-1 mb-3 break-keep">
+          <div className="font-semibold">알아두세요</div>
+          <div>· {holdOutlookNote(outlook)}</div>
+          <div>
+            · 예약 발송이 지나간 뒤에 해제하면 <b>자동으로 나가지 않습니다</b> — 그때는 해제한 뒤 직접 발송해야
+            합니다.
+          </div>
+          <div>
+            · 보류는 <b>명세서 메일만</b> 붙잡습니다. 급여 산정·공제 수정·세무사무소 제출자료·은행 이체 파일은
+            그대로 됩니다.
+          </div>
+          <div>· 누가·언제·왜 보류했는지 작업 이력에 남습니다.</div>
+        </div>
+
+        <label className="block text-xs font-semibold text-slate-600 mb-1">
+          사유 <span className="font-normal text-slate-400">(선택) — 이 화면과 작업 이력에만 남고 직원에게는 나가지 않습니다</span>
+        </label>
+        <input
+          className="input w-full"
+          placeholder="예) 매출 확정 대기 · 시간기록표 미수령"
+          value={reason}
+          maxLength={200}
+          onChange={(e) => setReason(e.target.value)}
+          autoFocus
+        />
+
+        <div className="flex justify-end gap-2 mt-4">
+          <button className="btn-outline" onClick={onClose} disabled={saving}>
+            취소
+          </button>
+          <button className="btn-primary disabled:opacity-40" onClick={submit} disabled={!ok || saving}>
+            {saving ? "보류 중…" : scope === "MONTH" ? "이 달 전체 발송 보류" : `${rows.length}명 발송 보류`}
           </button>
         </div>
       </div>

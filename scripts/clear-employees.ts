@@ -61,6 +61,9 @@ async function main() {
     prisma.leaveTransaction.deleteMany({}),
     prisma.leaveGrant.deleteMany({}),
     prisma.incentiveStudent.deleteMany({}),
+    // 명세서 발송 보류 — 급여 기록을 지우면 뜻이 없다. 개인 보류는 직원과 함께 지워지지만(cascade)
+    // **그 달 전체 보류**는 직원에 매이지 않아 남는다 — 남으면 새로 올린 명단의 그 달 발송을 조용히 막는다.
+    prisma.payslipHold.deleteMany({}),
     prisma.payrollRecord.deleteMany({}),
     prisma.document.deleteMany({}),
     prisma.contract.deleteMany({}),

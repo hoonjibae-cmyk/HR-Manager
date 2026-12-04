@@ -3,6 +3,8 @@ import { isAuthed } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { targetYearMonth, computeNextRun, formatKst } from "@/lib/scheduler";
 import { listHolidays } from "@/lib/holiday-service";
+import { planPayslipSend, payslipEmailOf } from "@/lib/payslip-send";
+import { payslipHoldsFor } from "@/lib/payslip-hold-service";
 
 export const dynamic = "force-dynamic";
 
@@ -29,22 +31,39 @@ export async function GET(req: Request) {
 
   const recs = await prisma.payrollRecord.findMany({
     where: { year, month },
-    include: { employee: { select: { name: true, email: true } } },
+    include: { employee: { select: { name: true, email: true, workEmail: true } } },
     orderBy: { id: "asc" },
   });
 
-  const alreadySent = recs.filter((r) => r.status === "SENT");
-  const targets = recs.filter((r) => r.status !== "SENT" && !!r.employee.email);
-  const noEmail = recs.filter((r) => r.status !== "SENT" && !r.employee.email);
+  // **실제 발송과 같은 함수로 가린다**(planPayslipSend) — 미리보기가 따로 세면 여기는 "40명" 인데 실제로는
+  // 보류·업무용 메일 대체 때문에 다른 수가 나간다. 발송 보류(개인·그 달 전체)도 여기서 함께 보인다.
+  const holds = await payslipHoldsFor(year, month);
+  const plan = planPayslipSend(
+    recs.map((r) => ({
+      id: r.id,
+      name: r.employee.name,
+      email: payslipEmailOf(r.employee),
+      status: r.status,
+      hold: holds.people.has(r.employeeId),
+    })),
+    null,
+    { monthHold: !!holds.month }
+  );
+  const netOf = new Map(recs.map((r) => [r.id, r.net]));
 
   return NextResponse.json({
     year,
     month,
     total: recs.length,
-    targetCount: targets.length,
-    alreadySentCount: alreadySent.length,
-    noEmailNames: noEmail.map((r) => r.employee.name),
-    totalNet: targets.reduce((a, r) => a + r.net, 0),
+    targetCount: plan.targets.length,
+    alreadySentCount: plan.alreadySent.length,
+    noEmailNames: plan.noEmail.map((r) => r.name),
+    // 발송 보류로 빠지는 사람 — 그 달 전체 보류면 미발송 전원이다
+    heldNames: plan.held.map((r) => r.name),
+    monthHold: holds.month
+      ? { reason: holds.month.reason, by: holds.month.by, at: formatKst(holds.month.at) }
+      : null,
+    totalNet: plan.targets.reduce((a, r) => a + (netOf.get(r.id) ?? 0), 0),
     nextRunAt: next,
     nextRunLabel: next ? formatKst(next) : null,
     lastRunLabel: sched?.lastRunAt ? formatKst(sched.lastRunAt) : null,

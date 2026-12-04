@@ -145,14 +145,21 @@ export async function PATCH(req: Request) {
 
   if (section === "schedule") {
     const existing = await prisma.emailSchedule.findFirst();
+    // ⚠ **0 을 살려서 읽는다.** `Number(v) || 기본값` 은 0 을 기본값으로 바꿔 버려, 발송 시각 00:00 이 09:00 으로,
+    // 일요일(0)이 월요일(1)로 저장됐다(화면에서 고른 값과 다른 시각에 명세서가 나간다).
+    const intOr = (v: unknown, fallback: number) => {
+      const n = Number(v);
+      return v === "" || v == null || !Number.isFinite(n) ? fallback : Math.trunc(n);
+    };
+    const clamp = (n: number, lo: number, hi: number) => Math.min(Math.max(n, lo), hi);
     const payload = {
       enabled: !!data.enabled,
       frequency: data.frequency,
-      dayOfMonth: Number(data.dayOfMonth) || 7,
-      dayOfWeek: Number(data.dayOfWeek) || 1,
-      hour: Number(data.hour) || 9,
-      minute: Number(data.minute) || 0,
-      targetMonthOffset: Number(data.targetMonthOffset) || 0,
+      dayOfMonth: clamp(intOr(data.dayOfMonth, 7) || 7, 1, 31),
+      dayOfWeek: clamp(intOr(data.dayOfWeek, 1), 0, 6),
+      hour: clamp(intOr(data.hour, 9), 0, 23),
+      minute: clamp(intOr(data.minute, 0), 0, 59),
+      targetMonthOffset: intOr(data.targetMonthOffset, 0),
     };
     const saved = existing
       ? await prisma.emailSchedule.update({ where: { id: existing.id }, data: payload })

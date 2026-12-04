@@ -1,5 +1,5 @@
 import {describe,it,expect,vi} from 'vitest';
-import {deliverPayslip,payslipMailText} from './payslip-delivery';
+import {deliverPayslip,payslipMailText,PayslipHeldError} from './payslip-delivery';
 import {payslipRecordHash} from './payslip-documents';
 function fake() {
   const state:any={record:{id:101,employeeId:7,employee:{name:'가상 강사'},year:2026,month:11,reissueCount:0,status:'DRAFT',incomeType:'EMPLOYEE',gross:16835955,net:16426625,bizIncomeP:11495230},logs:[]};
@@ -56,6 +56,19 @@ describe('지급처별 명세서 이메일 발송',()=>{
     const f=fake();let release:any;let started:any;const gate=new Promise(r=>{started=r;});
     f.transport.sendMail.mockImplementationOnce(()=>{started();return new Promise(r=>{release=r;});});
     const first=f.send();await gate;await expect(f.send()).rejects.toThrow('발송 결과');release({});await first;expect(f.transport.sendMail).toHaveBeenCalledTimes(2);
+  });
+  // 발송 보류(v1.77.0) — 첨부를 만드는 몇 초 사이에 건 보류도 들어야 한다
+  it('첨부를 만든 뒤 발송 보류가 걸려 있으면 한 통도 보내지 않고 보류로 알린다(실패가 아니다)',async()=>{
+    const f=fake();const held=vi.fn(async()=>true);
+    const run=()=>deliverPayslip(structuredClone(f.state.record),'fake@example.invalid',{db:f.db,render:f.render,transport:f.transport,from:'가상 발신자 <hr@example.invalid>',held});
+    await expect(run()).rejects.toBeInstanceOf(PayslipHeldError);
+    expect(f.render).toHaveBeenCalledTimes(1);expect(held).toHaveBeenCalledTimes(1);
+    expect(f.transport.sendMail).not.toHaveBeenCalled();expect(f.state.logs).toHaveLength(0);expect(f.state.record.status).toBe('DRAFT');
+  });
+  it('보류가 아니면 예전과 같이 보내고, 보내기 시작한 뒤에는 다시 묻지 않는다(두 통 중 한 통만 나가지 않게)',async()=>{
+    const f=fake();const held=vi.fn(async()=>false);
+    const result=await deliverPayslip(structuredClone(f.state.record),'fake@example.invalid',{db:f.db,render:f.render,transport:f.transport,from:'가상 발신자 <hr@example.invalid>',held});
+    expect(result).toEqual({emailsSent:2,emailsSkipped:0});expect(held).toHaveBeenCalledTimes(1);expect(f.state.record.status).toBe('SENT');
   });
   it('일반 직원은 기존 한 통 발송을 유지한다',async()=>{
     const f=fake();f.groups.splice(0,2,{...f.groups[0],kind:'STANDARD'});await f.send();expect(f.transport.sendMail).toHaveBeenCalledTimes(1);

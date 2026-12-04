@@ -13,203 +13,22 @@ import { prisma } from "./db";
 import { sendPayslipsForMonth } from "./email";
 import { runPayrollMonth } from "./payroll-service";
 import { postMessage, slackConfigured } from "./slack";
-import { lastWorkdayOnOrBefore } from "./holidays";
 import { listHolidays } from "./holiday-service";
+import { scheduleDue, targetYearMonth, computeNextRun, formatKst } from "./schedule-time";
+import { payslipHoldsFor, openHoldsSummary } from "./payslip-hold-service";
+import { scheduledSendSlackText, scheduledHoldSkipSlackText, holdNamesText, otherHoldsLine } from "./payslip-send";
 
-export const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
-
-export interface KstParts {
-  year: number;
-  month: number; // 1~12
-  day: number;
-  dow: number; // 0=일 .. 6=토
-  hour: number;
-  minute: number;
-}
-
-/** UTC Date → 한국시간 달력 값 */
-export function kstParts(d: Date): KstParts {
-  const k = new Date(d.getTime() + KST_OFFSET_MS);
-  return {
-    year: k.getUTCFullYear(),
-    month: k.getUTCMonth() + 1,
-    day: k.getUTCDate(),
-    dow: k.getUTCDay(),
-    hour: k.getUTCHours(),
-    minute: k.getUTCMinutes(),
-  };
-}
-
-/** 한국시간 벽시계 → UTC Date */
-export function kstToUtc(year: number, month: number, day: number, hour = 0, minute = 0): Date {
-  return new Date(Date.UTC(year, month - 1, day, hour, minute) - KST_OFFSET_MS);
-}
-
-/** 같은 한국 날짜인지 */
-export function sameKstDay(a: Date, b: Date): boolean {
-  const x = kstParts(a);
-  const y = kstParts(b);
-  return x.year === y.year && x.month === y.month && x.day === y.day;
-}
-
-function daysInMonth(year: number, month: number): number {
-  return new Date(Date.UTC(year, month, 0)).getUTCDate();
-}
-
-/** 지정일이 해당 월 말일을 넘으면 말일로 보정 (예: 31일 설정 + 2월 → 28/29일) */
-export function effectiveDayOfMonth(year: number, month: number, dayOfMonth: number): number {
-  return Math.min(Math.max(dayOfMonth, 1), daysInMonth(year, month));
-}
-
-const p2 = (n: number) => String(n).padStart(2, "0");
-const ymdOf = (y: number, m: number, d: number) => `${y}-${p2(m)}-${p2(d)}`;
+// 시각·날짜 판단(순수 함수)은 `lib/schedule-time.ts` 에 있다 — 예전 import 가 그대로 동작하게 다시 내보낸다.
+// **판단만 필요한 곳은 그 파일을 직접 import 한다**(이 파일은 발송 때문에 메일·PDF 렌더까지 끌어온다).
+export * from "./schedule-time";
 
 /**
- * **발송일이 토·일·공휴일이면 그 전 마지막 평일로 당긴다.**
- *
- * 급여명세서는 근로기준법 §48 의 교부 의무를 지키는 문서이고 임금 지급일과 함께 움직인다.
- * 쉬는 날 보내면 문의할 곳이 없어 하루 이틀 묵히게 되고, 은행 이체와도 어긋난다.
- * **늦추지 않고 당기는 것**은 지급일을 미루면 지연 지급이 되기 때문이다.
- *
- * ⚠ **달을 넘어가지 않는다**(`notBefore` = 그 달 1일). 대상 월을 '지금이 몇 월인가' 로
- * 정하므로(`targetYearMonth`) 1일 발송분이 지난달 말일로 밀리면 **한 달 전 명세서**를 보낸다.
- * 그만큼 연휴가 길면 옮기지 않고 원래 날짜에 보낸다 — 엉뚱한 달을 보내는 것보다 낫다.
- *
- * ⚠ **MONTHLY 에만 적용한다.** WEEKLY 는 사람이 요일을 골라 둔 것이라 토요일 발송을
- * 금요일로 당기면 고른 값을 조용히 뒤집는 셈이 된다(급여명세서는 원래 MONTHLY 다).
+ * 이번 대상 월이 **아닌** 달에 남아 있는 발송 보류를 한 줄로 — 예약 발송 알림 끝에 붙인다.
+ * 못 읽으면 빈 줄(알림 자체는 그대로 나간다).
  */
-export function payoutDayOfMonth(
-  year: number,
-  month: number,
-  dayOfMonth: number,
-  holidays: string[] = []
-): number {
-  const target = effectiveDayOfMonth(year, month, dayOfMonth);
-  const moved = lastWorkdayOnOrBefore(ymdOf(year, month, target), holidays, {
-    notBefore: ymdOf(year, month, 1),
-  });
-  return moved ? Number(moved.slice(8, 10)) : target;
-}
-
-export interface ScheduleLike {
-  enabled: boolean;
-  frequency: string; // MONTHLY | WEEKLY
-  dayOfMonth: number;
-  dayOfWeek: number;
-  hour: number;
-  minute: number;
-  targetMonthOffset: number;
-  lastRunAt?: Date | null;
-}
-
-/** 발송 대상 연·월 (한국시간 기준, offset: 0=당월분 / -1=전월분) */
-export function targetYearMonth(now: Date, offset: number) {
-  const p = kstParts(now);
-  const d = new Date(Date.UTC(p.year, p.month - 1 + offset, 1));
-  return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1 };
-}
-
-/**
- * 지금 발송 조건을 충족하는지 (순수 판단 — DB 접근 없음).
- *
- * ⚠ `opts.holidays` 는 **반드시 넘긴다**(기본값을 두지 않았다). 안 넘기면 공휴일이
- * 평일로 잡혀 쉬는 날 명세서가 나가고, 그 사실이 조용히 묻힌다.
- */
-export function scheduleDue(
-  sched: ScheduleLike,
-  now: Date,
-  opts: { force?: boolean; ignoreClock?: boolean; holidays: string[] }
-): { due: boolean; reason: string } {
-  const { force = false, ignoreClock = false, holidays } = opts;
-  if (force) return { due: true, reason: "강제 실행" };
-  if (!sched.enabled) return { due: false, reason: "자동발송 비활성" };
-
-  const k = kstParts(now);
-  // 같은 한국 날짜에 이미 실행됨 → 중복 발송 방지
-  if (sched.lastRunAt && sameKstDay(sched.lastRunAt, now))
-    return { due: false, reason: "오늘 이미 실행됨" };
-
-  if (sched.frequency === "MONTHLY") {
-    const plain = effectiveDayOfMonth(k.year, k.month, sched.dayOfMonth);
-    const target = payoutDayOfMonth(k.year, k.month, sched.dayOfMonth, holidays);
-    if (k.day !== target)
-      return {
-        due: false,
-        // 당겨진 달에는 **왜 그날인지**를 함께 적는다 — 로그만 보고 설정이 틀렸다고 오해한다
-        reason:
-          target === plain
-            ? `날짜 불일치 (매월 ${plain}일)`
-            : `날짜 불일치 (매월 ${plain}일 → 쉬는 날이라 이달은 ${target}일)`,
-      };
-  } else if (sched.frequency === "WEEKLY") {
-    if (k.dow !== sched.dayOfWeek) return { due: false, reason: "요일 불일치" };
-  }
-
-  if (!ignoreClock) {
-    const nowMin = k.hour * 60 + k.minute;
-    const schedMin = sched.hour * 60 + sched.minute;
-    // 예정 시각 이후면 발송 (당일 내 지각 실행도 허용 — lastRunAt 로 중복 방지)
-    if (nowMin < schedMin)
-      return {
-        due: false,
-        reason: `예정 시각 이전 (${String(sched.hour).padStart(2, "0")}:${String(sched.minute).padStart(2, "0")} KST)`,
-      };
-  }
-  return { due: true, reason: "조건 충족" };
-}
-
-/**
- * 다음 발송 예정 시각 (UTC Date). 비활성이면 null.
- *
- * **여기도 당겨진 날짜로 답해야 한다** — 화면과 슬랙이 '다음 예정: 8월 7일' 이라고 적어 두고
- * 실제로는 5일에 나가면, 담당자가 6일에 급여를 고치고 있게 된다.
- */
-export function computeNextRun(
-  sched: ScheduleLike,
-  holidays: string[],
-  from: Date = new Date()
-): Date | null {
-  if (!sched.enabled) return null;
-  const k = kstParts(from);
-  const nowMin = k.hour * 60 + k.minute;
-  const schedMin = sched.hour * 60 + sched.minute;
-
-  if (sched.frequency === "WEEKLY") {
-    for (let add = 0; add <= 7; add++) {
-      const d = new Date(Date.UTC(k.year, k.month - 1, k.day + add));
-      if (d.getUTCDay() !== sched.dayOfWeek) continue;
-      if (add === 0 && nowMin >= schedMin) continue; // 오늘 시각 지남 → 다음 주
-      return kstToUtc(
-        d.getUTCFullYear(),
-        d.getUTCMonth() + 1,
-        d.getUTCDate(),
-        sched.hour,
-        sched.minute
-      );
-    }
-    return null;
-  }
-
-  // MONTHLY — 이번 달 지정일(말일 보정)이 지났으면 다음 달
-  for (let addMonth = 0; addMonth <= 12; addMonth++) {
-    const base = new Date(Date.UTC(k.year, k.month - 1 + addMonth, 1));
-    const y = base.getUTCFullYear();
-    const m = base.getUTCMonth() + 1;
-    const day = payoutDayOfMonth(y, m, sched.dayOfMonth, holidays);
-    if (addMonth === 0) {
-      if (day < k.day) continue;
-      if (day === k.day && nowMin >= schedMin) continue;
-    }
-    return kstToUtc(y, m, day, sched.hour, sched.minute);
-  }
-  return null;
-}
-
-/** 한국시간 표기 (YYYY-MM-DD HH:mm) */
-export function formatKst(d: Date): string {
-  const k = kstParts(d);
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${k.year}-${p(k.month)}-${p(k.day)} ${p(k.hour)}:${p(k.minute)}`;
+async function otherHoldsNote(now: Date, year: number, month: number): Promise<string> {
+  const all = await openHoldsSummary(now).catch(() => []);
+  return otherHoldsLine(all.filter((h) => !(h.year === year && h.month === month)));
 }
 
 /**
@@ -241,19 +60,81 @@ export async function runDueSchedules(
 
   const { year, month } = opts.override ?? targetYearMonth(now, sched.targetMonthOffset);
 
+  // **발송 보류** — 급여 계산이 끝나지 않은 사람(또는 그 달 전체)을 붙잡아 둔 것. force(조건 무시)여도 보류는
+  // 넘지 않는다 — 날짜·시각 조건과 달리 '보내면 안 된다' 는 표시다.
+  const holds = await payslipHoldsFor(year, month);
+
   if (opts.dryRun) {
-    const [total, pending] = await Promise.all([
-      prisma.payrollRecord.count({ where: { year, month } }),
-      prisma.payrollRecord.count({ where: { year, month, status: { not: "SENT" } } }),
-    ]);
-    return { ran: false, dryRun: true, reason: "조건 충족 (모의 실행)", year, month, total, pending };
+    const pendingRows = await prisma.payrollRecord.findMany({
+      where: { year, month, status: { not: "SENT" } },
+      select: { employeeId: true },
+    });
+    const total = await prisma.payrollRecord.count({ where: { year, month } });
+    const held = holds.month
+      ? pendingRows.length
+      : pendingRows.filter((r) => holds.people.has(r.employeeId)).length;
+    return {
+      ran: false,
+      dryRun: true,
+      reason: holds.month ? "조건 충족 (모의 실행) — 이 달은 전체 보류 중이라 실제로는 건너뜁니다" : "조건 충족 (모의 실행)",
+      year,
+      month,
+      total,
+      pending: pendingRows.length,
+      // 보류로 빠질 건수(미발송 중) — 실제 발송 대상은 pending − held
+      held,
+      monthHold: !!holds.month,
+    };
+  }
+
+  // 그 달 전체 보류 — **산정도 발송도 하지 않는다**(기록이 없을 때의 자동 산정까지 포함해서).
+  if (holds.month) {
+    const reason = `${year}년 ${month}월분은 명세서 발송이 전체 보류 중입니다 — 급여 화면에서 보류를 해제한 뒤 발송하세요.`;
+    // 사람이 누른 강제 실행(설정의 «지금 발송» 등)은 응답으로 알리고 끝낸다 — 예약 실행 기록을 건드리지 않는다.
+    if (opts.force) return { ran: false, skippedByHold: true, reason, year, month };
+
+    // 예약 실행이 보류로 건너뛴 것 — **오늘 몫은 끝난 것으로 새긴다.**
+    // 안 새기면 매시 다시 와서 같은 알림을 되풀이하고, 그날 뒤늦게 보류를 풀었을 때만 저절로 나가는
+    // (다음 날 풀면 안 나가는) 종잡을 수 없는 동작이 된다. 건너뛴 예약 발송은 다시 실행하지 않는다 —
+    // 풀고 나서 직접 보낸다(화면이 그렇게 안내한다).
+    const nextRunAt = computeNextRun(sched, holidays, new Date(now.getTime() + 60_000));
+    await prisma.emailSchedule.update({ where: { id: sched.id }, data: { lastRunAt: now, nextRunAt } });
+    await prisma.auditLog.create({
+      data: {
+        action: "PAYSLIP_SEND_SCHEDULED",
+        actor: "CRON",
+        target: `${year}-${String(month).padStart(2, "0")}`,
+        summary:
+          `예약 발송 건너뜀 — ${year}년 ${month}월 명세서 전체 발송 보류 중` +
+          (holds.month.reason ? ` (사유: ${holds.month.reason})` : ""),
+        detail: JSON.stringify({ skippedByHold: true, hold: holds.month, nextRunAt }),
+      },
+    });
+    const channel = process.env.SLACK_APPROVAL_CHANNEL;
+    if (slackConfigured() && channel) {
+      await postMessage(
+        channel,
+        scheduledHoldSkipSlackText({
+          year,
+          month,
+          reason: holds.month.reason,
+          by: holds.month.by,
+          at: formatKst(holds.month.at),
+          nextRunLabel: nextRunAt ? formatKst(nextRunAt) : null,
+          otherHolds: await otherHoldsNote(now, year, month),
+        })
+      ).catch(() => {});
+    }
+    return { ran: false, skippedByHold: true, reason, year, month, nextRunAt };
   }
 
   // 급여기록이 없으면 자동 산정(작성중) 후 발송
   const count = await prisma.payrollRecord.count({ where: { year, month } });
   if (count === 0) await runPayrollMonth(year, month);
 
+  // 개인 보류는 발송 함수가 뺀다(누가 빠졌는지 `heldNames` 로 돌려준다)
   const result = await sendPayslipsForMonth(year, month);
+  const heldNames: string[] = (result as any).heldNames ?? [];
 
   const nextRunAt = computeNextRun(sched, holidays, new Date(now.getTime() + 60_000));
   await prisma.emailSchedule.update({
@@ -265,12 +146,15 @@ export async function runDueSchedules(
       action: "PAYSLIP_SEND_SCHEDULED",
       actor: "CRON",
       target: `${year}-${String(month).padStart(2, "0")}`,
-      summary: `예약 발송 실행 — ${year}년 ${month}월 명세서 (성공 ${(result as any).sent ?? 0} · 실패 ${(result as any).failed ?? 0})`,
+      summary:
+        `예약 발송 실행 — ${year}년 ${month}월 명세서 (성공 ${(result as any).sent ?? 0} · 실패 ${(result as any).failed ?? 0}` +
+        (heldNames.length ? ` · 발송 보류 제외 ${heldNames.length}명: ${holdNamesText(heldNames)}` : "") +
+        `)`,
       detail: JSON.stringify({ ...result, nextRunAt }),
     },
   });
 
-  // 슬랙 요약 알림 (설정된 경우)
+  // 슬랙 요약 알림 (설정된 경우) — 보류로 빠진 사람을 이름까지 적는다(조용히 빠지면 그 사람들은 명세서를 못 받는다)
   const channel = process.env.SLACK_APPROVAL_CHANNEL;
   if (slackConfigured() && channel) {
     const failedNames = result.results
@@ -279,11 +163,18 @@ export async function runDueSchedules(
       .join(", ");
     await postMessage(
       channel,
-      `📧 *${year}년 ${month}월 급여명세서 자동발송 완료*\n` +
-        `• 성공 ${result.sent}건 / 실패 ${result.failed}건` +
-        (result.skippedSent ? ` / 이미발송 제외 ${result.skippedSent}건` : "") +
-        (failedNames ? `\n• 실패: ${failedNames}` : "") +
-        (nextRunAt ? `\n• 다음 예정: ${formatKst(nextRunAt)} (KST)` : "")
+      scheduledSendSlackText({
+        year,
+        month,
+        sent: result.sent,
+        failed: result.failed,
+        skippedSent: result.skippedSent,
+        failedNames,
+        heldNames,
+        nextRunLabel: nextRunAt ? formatKst(nextRunAt) : null,
+        // 지난달에 붙잡아 둔 채 남은 명세서 — 발송 결과를 보는 이 자리에서 한 번 짚는다
+        otherHolds: await otherHoldsNote(now, year, month),
+      })
     ).catch(() => {});
   }
 

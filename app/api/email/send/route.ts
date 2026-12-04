@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { logActivity } from "@/lib/activity";
 import { isAuthed } from "@/lib/auth";
 import { sendPayslipsForMonth } from "@/lib/email";
+import { holdNamesText } from "@/lib/payslip-send";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -32,9 +33,12 @@ export async function POST(req: Request) {
       target: `${year}-${String(month).padStart(2, "0")}`,
       // 전체 발송과 선택 발송을 이력에서 갈라 적는다 — 나중에 "왜 이 사람만 두 번 받았나" 를
       // 되짚을 때 무엇을 눌렀는지가 남아 있어야 한다.
-      summary: payrollIds
-        ? `${year}년 ${month}월 급여명세서를 선택한 ${payrollIds.length}명에게 발송했습니다. (성공 ${res.sent ?? 0} · 실패 ${res.failed ?? 0})`
-        : `${year}년 ${month}월 급여명세서를 발송했습니다. (성공 ${res.sent ?? 0} · 실패 ${res.failed ?? 0})`,
+      summary:
+        (payrollIds
+          ? `${year}년 ${month}월 급여명세서를 선택한 ${payrollIds.length}명에게 발송했습니다. (성공 ${res.sent ?? 0} · 실패 ${res.failed ?? 0})`
+          : `${year}년 ${month}월 급여명세서를 발송했습니다. (성공 ${res.sent ?? 0} · 실패 ${res.failed ?? 0})`) +
+        // 발송 보류로 빠진 사람 — 왜 이 사람만 안 나갔는지 이력만 보고 알 수 있어야 한다
+        (res.heldNames?.length ? ` 발송 보류로 제외 ${res.heldNames.length}명: ${holdNamesText(res.heldNames)}.` : ""),
       meta: { selective: !!payrollIds, payrollIds, ...res },
     });
     return NextResponse.json(res);

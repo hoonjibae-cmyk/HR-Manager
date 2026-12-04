@@ -23,6 +23,8 @@ export const ACTION_LABEL: Record<string, string> = {
   PAYROLL_EXPORT: "세무사무소 제출자료 내려받기",
   PAYSLIP_SEND: "명세서 발송",
   PAYSLIP_SEND_SCHEDULED: "명세서 예약 발송",
+  PAYSLIP_HOLD: "명세서 발송 보류",
+  PAYSLIP_HOLD_RELEASE: "명세서 발송 보류 해제",
   DOC_ISSUE: "문서 발급",
   EMPLOYEE_CREATE: "직원 등록",
   EMPLOYEE_UPDATE: "직원 정보 수정",
@@ -76,6 +78,9 @@ export const SENSITIVE_ACTIONS = [
   "PAYROLL_UNLOCK",
   "PAYSLIP_SEND",
   "PAYSLIP_SEND_SCHEDULED",
+  // 발송 보류 — 걸고 푸는 일이 명세서가 나가느냐를 정한다
+  "PAYSLIP_HOLD",
+  "PAYSLIP_HOLD_RELEASE",
   "DOC_ISSUE",
   "CONTRACT_CREATE",
   "CONTRACT_UPDATE",

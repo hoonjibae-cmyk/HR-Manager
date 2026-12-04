@@ -304,12 +304,23 @@ function ScheduleCard({ schedule, status, onSave }: any) {
   }, []);
 
   async function run(mode: "dry" | "force") {
-    const pv = preview ?? (await loadPreview());
+    // 눌렀을 때의 상태로 다시 읽는다 — 그 사이에 급여 화면에서 보류를 걸었을 수 있다
+    const pv = (await loadPreview()) ?? preview;
     if (!pv?.year) return alert("발송 대상을 확인할 수 없습니다.");
     if (mode === "force") {
+      // 이 달 전체 발송 보류 — 한꺼번에 보내는 발송은 서버가 막는다. 여기서 먼저 알린다
+      if (pv.monthHold)
+        return alert(
+          `${pv.year}년 ${pv.month}월분은 명세서 발송이 전체 보류 중입니다.\n` +
+            (pv.monthHold.reason ? `사유: ${pv.monthHold.reason}\n` : "") +
+            `\n급여 화면에서 «전체 보류 해제» 를 누른 뒤 발송하세요.`
+        );
       if (
         !confirm(
           `${pv.year}년 ${pv.month}월분 명세서를 ${pv.targetCount}명에게 지금 발송합니다.\n` +
+            (pv.heldNames?.length
+              ? `⏸ 발송 보류 중인 ${pv.heldNames.length}명은 빠집니다: ${pv.heldNames.join(", ")}\n`
+              : "") +
             `발송된 기록은 잠기며(발송완료) 이후 수정·재계산할 수 없습니다. 진행할까요?`
         )
       )
@@ -327,12 +338,21 @@ function ScheduleCard({ schedule, status, onSave }: any) {
     if (!res.ok) return alert("실행 실패: " + (j.error || ""));
     if (mode === "dry")
       alert(
-        `모의 실행 결과\n대상: ${j.year}년 ${j.month}월분\n급여기록 ${j.total ?? 0}건 (미발송 ${j.pending ?? 0}건)\n\n실제 발송은 하지 않았습니다.`
+        `모의 실행 결과\n대상: ${j.year}년 ${j.month}월분\n급여기록 ${j.total ?? 0}건 (미발송 ${j.pending ?? 0}건)` +
+          (j.monthHold
+            ? `\n⏸ 이 달은 전체 발송 보류 중 — 실제 예약 발송은 건너뜁니다.`
+            : j.held
+              ? `\n⏸ 발송 보류 ${j.held}건은 빠집니다 (실제 대상 ${(j.pending ?? 0) - j.held}건)`
+              : "") +
+          `\n\n실제 발송은 하지 않았습니다.`
       );
+    // 전체 보류로 서버가 막은 경우 — '발송 완료' 라고 적으면 나간 줄 안다
+    else if (j.skippedByHold) alert(`발송하지 않았습니다.\n\n${j.reason ?? "이 달은 명세서 발송이 전체 보류 중입니다."}`);
     else
       alert(
         `발송 완료\n${j.year}년 ${j.month}월분 · 성공 ${j.sent ?? 0}건 / 실패 ${j.failed ?? 0}건` +
-          (j.skippedSent ? `\n(이미 발송되어 제외 ${j.skippedSent}건)` : "")
+          (j.skippedSent ? `\n(이미 발송되어 제외 ${j.skippedSent}건)` : "") +
+          (j.heldNames?.length ? `\n⏸ 발송 보류로 제외 ${j.heldNames.length}명: ${j.heldNames.join(", ")}` : "")
       );
     await loadPreview();
   }
@@ -348,7 +368,7 @@ function ScheduleCard({ schedule, status, onSave }: any) {
       <div className="grid sm:grid-cols-3 gap-3 mb-4">
         <StatBox k="상태" v={f.enabled ? "사용 중" : "중지"} ok={f.enabled} />
         <StatBox k="다음 발송 예정" v={status?.nextRunLabel ?? (f.enabled ? "저장 후 계산" : "-")} />
-        <StatBox k="마지막 발송" v={status?.lastRunLabel ?? "기록 없음"} />
+        <StatBox k="마지막 예약 실행" v={status?.lastRunLabel ?? "기록 없음"} />
       </div>
 
       <div className="flex items-center gap-2 mb-4">
@@ -404,6 +424,11 @@ function ScheduleCard({ schedule, status, onSave }: any) {
           피하고 공휴일에는 그대로 나갑니다.
         </div>
         <div>· 급여 기록이 아직 없으면 발송 직전에 자동으로 급여를 산정합니다. 이메일 주소가 없는 직원은 제외되고 실패로 기록됩니다.</div>
+        <div>
+          · <b>급여 계산이 발송일까지 끝나지 않을 것 같으면</b> 급여 화면에서 <b>⏸ 발송 보류</b>를 걸어 두세요 —
+          일부 직원만, 또는 그 달 전체를 붙잡아 둘 수 있습니다. 보류한 명세서는 자동발송에서 빠지고,
+          <b> 발송일이 지난 뒤에 해제하면 자동으로 나가지 않으니</b> 직접 발송해야 합니다.
+        </div>
       </div>
 
       {/* 발송 대상 미리보기 */}
@@ -416,6 +441,19 @@ function ScheduleCard({ schedule, status, onSave }: any) {
             발송 대상 <b>{preview.targetCount}명</b> · 이미 발송 {preview.alreadySentCount}건 · 급여기록 {preview.total}건
             {preview.totalNet > 0 && <> · 실지급 합계 {Number(preview.totalNet).toLocaleString()}원</>}
           </div>
+          {/* 발송 보류 — 급여 화면에서 건 것. 조용히 빠지면 왜 대상이 줄었는지 알 수 없다 */}
+          {preview.monthHold ? (
+            <div className="text-amber-700 mt-1 break-keep">
+              ⏸ <b>이 달분은 전체 발송 보류 중</b>입니다 — 예약 자동발송을 건너뜁니다
+              {preview.monthHold.reason && <> (사유: {preview.monthHold.reason})</>}. 급여 화면에서 해제합니다.
+            </div>
+          ) : (
+            preview.heldNames?.length > 0 && (
+              <div className="text-amber-700 mt-1 break-keep">
+                ⏸ 발송 보류 {preview.heldNames.length}명(대상에서 제외): {preview.heldNames.join(", ")}
+              </div>
+            )
+          )}
           {preview.noEmailNames?.length > 0 && (
             <div className="text-amber-700 mt-1">⚠️ 이메일 미등록: {preview.noEmailNames.join(", ")}</div>
           )}

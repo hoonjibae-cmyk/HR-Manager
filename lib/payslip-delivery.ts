@@ -31,13 +31,27 @@ function sender(from:string,payerName:string) {
   return {name:payerName,address};
 }
 
+/**
+ * 발송 보류로 보내지 않았다는 표시(v1.77.0) — 실패가 아니다. 부르는 쪽이 '보류로 제외' 로 갈라 센다.
+ * (실패로 세면 '왜 실패했나' 를 찾게 되고, 보류한 사람이 실패 목록에 섞인다.)
+ */
+export class PayslipHeldError extends Error {
+  constructor(){super('발송 보류 중이라 보내지 않았습니다.');this.name='PayslipHeldError';}
+}
+
 /** 첨부를 먼저 준비하고 지급 구분별 전송 결과를 저장한다. 명세서 발송 경로에서만 호출한다. */
-export async function deliverPayslip(r:any,to:string,{db,transport,render,from}:{
+export async function deliverPayslip(r:any,to:string,{db,transport,render,from,held}:{
   db:any;transport:Pick<Transporter,'sendMail'>;render:(id:number)=>Promise<MailBatch>;from:string;
+  /** 발송 보류가 걸려 있는가 — 첨부를 다 만든 뒤, **첫 메일이 나가기 직전에** 한 번 더 묻는다 */
+  held?:()=>Promise<boolean>;
 }) {
   const batch=await render(r.id),revision=r.reissueCount || 0;
   if(batch.recordHash!==payslipRecordHash(r))throw new Error('명세서 준비 중 산정 자료가 변경되었습니다. 다시 조회해 주세요.');
   if(!batch.groups.length || batch.groups.some(g=>!g.attachments.length))throw new Error('발송할 명세서 첨부를 확인하지 못했습니다.');
+  // 첨부(PDF)를 만드는 데 몇 초가 걸린다. 그 사이에 건 보류가 듣지 않으면 「보류했습니다」 라고 답해 놓고
+  // 명세서가 나간다(실제로 겪었다 — 렌더 전에만 확인하던 때). **한 사람의 메일을 보내기 시작한 뒤에는 묻지
+  // 않는다** — 두 통 중 한 통만 나간 채 멈추면 그 사람은 반쪽짜리 명세서를 받는다.
+  if(held && await held())throw new PayslipHeldError();
   let emailsSent=0,emailsSkipped=0;
   const times:Date[]=[];
   for(const group of batch.groups) {

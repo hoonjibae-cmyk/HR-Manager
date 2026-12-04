@@ -10,6 +10,8 @@ import {
   payoutDayOfMonth,
   computeNextRun,
   formatKst,
+  autoSendOutlook,
+  autoSendOutlookText,
   type ScheduleLike,
 } from "./scheduler";
 
@@ -224,5 +226,128 @@ describe("computeNextRun — 다음 발송 예정", () => {
   });
   it("비활성이면 null", () => {
     expect(computeNextRun({ ...base, enabled: false }, [])).toBeNull();
+  });
+});
+
+/*
+ * 그 달분 명세서의 예약 발송이 **아직 남았는가** (v1.77.0 — 발송 보류).
+ *
+ * 보류를 풀었을 때 "예약 발송에 포함된다" 와 "이미 지났으니 직접 보내야 한다" 를 갈라 알려 주는 근거다.
+ * 틀리면 ① 저절로 나갈 줄 알고 기다리다 명세서가 안 나가거나 ② 직접 보내야 하는 줄 알고 있는데 예약 발송이 나간다.
+ */
+describe("autoSendOutlook — 이 달분 예약 발송이 남았는가", () => {
+  const kst = (y: number, m: number, d: number, h = 0, min = 0) => kstToUtc(y, m, d, h, min);
+  // 기본: 매월 7일 09:00 · 전월분 (11월분 → 12월 7일 발송)
+  const dec4 = kst(2026, 12, 4, 10, 0); // 금요일
+
+  it("자동발송이 꺼져 있으면 OFF (설정이 없어도)", () => {
+    expect(autoSendOutlook({ ...base, enabled: false }, [], dec4, 2026, 11).state).toBe("OFF");
+    expect(autoSendOutlook(null, [], dec4, 2026, 11).state).toBe("OFF");
+  });
+
+  it("발송일 전 — 이 달분이 나갈 시각을 준다", () => {
+    const o = autoSendOutlook(base, [], dec4, 2026, 11);
+    expect(o.state).toBe("UPCOMING");
+    expect(formatKst(o.at!)).toBe("2026-12-07 09:00");
+  });
+
+  it("아직 차례가 아닌 달(다음 달분)도 그 달의 발송 시각으로 답한다", () => {
+    const o = autoSendOutlook(base, [], dec4, 2026, 12);
+    expect(o.state).toBe("UPCOMING");
+    expect(formatKst(o.at!)).toBe("2027-01-07 09:00");
+  });
+
+  it("지난 달분은 PASSED — 지나간 발송일을 함께 준다(쉬는 날이면 당겨진 날짜)", () => {
+    // 10월분 → 11월 7일(토) → 6일(금)로 당겨진다
+    const o = autoSendOutlook(base, [], dec4, 2026, 10);
+    expect(o.state).toBe("PASSED");
+    expect(formatKst(o.at!)).toBe("2026-11-06 09:00");
+  });
+
+  it("발송일 당일 — 예정 시각 전이면 아직 UPCOMING", () => {
+    const o = autoSendOutlook(base, [], kst(2026, 12, 7, 8, 0), 2026, 11);
+    expect(o.state).toBe("UPCOMING");
+    expect(formatKst(o.at!)).toBe("2026-12-07 09:00");
+  });
+
+  // 크론이 정시보다 조금 늦게 도는 틈 — '지났다' 고 답하면 직접 보내려는 사이에 예약 발송이 나간다
+  it("**예정 시각이 지났는데 아직 실행 전이면 DUE** — 다음 점검 때 나간다", () => {
+    const o = autoSendOutlook(base, [], kst(2026, 12, 7, 9, 30), 2026, 11);
+    expect(o.state).toBe("DUE");
+  });
+
+  it("그날 이미 실행했으면 PASSED — 그 뒤에 푼 보류는 저절로 나가지 않는다", () => {
+    const ran = { ...base, lastRunAt: kst(2026, 12, 7, 9, 0) };
+    const o = autoSendOutlook(ran, [], kst(2026, 12, 7, 9, 30), 2026, 11);
+    expect(o.state).toBe("PASSED");
+    expect(formatKst(o.at!)).toBe("2026-12-07 09:00");
+  });
+
+  it("발송일 다음 날이면 PASSED", () => {
+    expect(autoSendOutlook(base, [], kst(2026, 12, 8, 9, 0), 2026, 11).state).toBe("PASSED");
+  });
+
+  it("공휴일로 당겨진 발송일을 따른다", () => {
+    // 12월 7일이 공휴일이면 4일(금)에 나간다 — 4일 08:00 에는 아직 남아 있다
+    const o = autoSendOutlook(base, ["2026-12-07"], kst(2026, 12, 4, 8, 0), 2026, 11);
+    expect(o.state).toBe("UPCOMING");
+    expect(formatKst(o.at!)).toBe("2026-12-04 09:00");
+  });
+
+  it("당월분(offset 0) 설정이면 그 달 안에서 판정한다", () => {
+    const cur = { ...base, targetMonthOffset: 0 };
+    expect(formatKst(autoSendOutlook(cur, [], dec4, 2026, 12).at!)).toBe("2026-12-07 09:00");
+    const past = autoSendOutlook(cur, [], dec4, 2026, 11);
+    expect(past.state).toBe("PASSED");
+    expect(formatKst(past.at!)).toBe("2026-11-06 09:00");
+  });
+
+  it("연 경계 — 12월분은 이듬해 1월에 나간다", () => {
+    const o = autoSendOutlook(base, [], kst(2026, 12, 20, 9, 0), 2026, 12);
+    expect(formatKst(o.at!)).toBe("2027-01-07 09:00");
+  });
+
+  describe("매주(WEEKLY)", () => {
+    const weekly: ScheduleLike = { ...base, frequency: "WEEKLY", dayOfWeek: 5, targetMonthOffset: 0 }; // 금요일 · 당월분
+    it("이번 주 발송 전이면 그 시각", () => {
+      const o = autoSendOutlook(weekly, [], kst(2026, 12, 3, 10, 0), 2026, 12);
+      expect(o.state).toBe("UPCOMING");
+      expect(formatKst(o.at!)).toBe("2026-12-04 09:00");
+    });
+    it("오늘 실행한 뒤면 다음 주", () => {
+      const ran = { ...weekly, lastRunAt: kst(2026, 12, 4, 9, 0) };
+      const o = autoSendOutlook(ran, [], dec4, 2026, 12);
+      expect(o.state).toBe("UPCOMING");
+      expect(formatKst(o.at!)).toBe("2026-12-11 09:00");
+    });
+    it("지난 달분은 PASSED (날짜는 주지 않는다 — 여러 번 나갔다)", () => {
+      const o = autoSendOutlook(weekly, [], dec4, 2026, 11);
+      expect(o.state).toBe("PASSED");
+      expect(o.at).toBeNull();
+    });
+    it("다음 달분은 그 달의 첫 발송 요일", () => {
+      const o = autoSendOutlook(weekly, [], dec4, 2027, 1);
+      expect(o.state).toBe("UPCOMING");
+      expect(formatKst(o.at!)).toBe("2027-01-01 09:00");
+    });
+  });
+});
+
+describe("autoSendOutlookText — 화면·알림에 적는 말", () => {
+  const kst = (y: number, m: number, d: number, h = 0, min = 0) => kstToUtc(y, m, d, h, min);
+  it("남았으면 그 시각을 적는다", () => {
+    const t = autoSendOutlookText(autoSendOutlook(base, [], kst(2026, 12, 4, 10, 0), 2026, 11));
+    expect(t).toContain("2026-12-07 09:00");
+  });
+  it("지났으면 지났다고 적는다 — 직접 보내야 한다는 뜻이다", () => {
+    const t = autoSendOutlookText(autoSendOutlook(base, [], kst(2026, 12, 8, 10, 0), 2026, 11));
+    expect(t).toContain("지났습니다");
+    expect(t).toContain("2026-12-07 09:00");
+  });
+  it("꺼져 있으면 꺼져 있다고 적는다", () => {
+    expect(autoSendOutlookText(autoSendOutlook(null, [], kst(2026, 12, 4), 2026, 11))).toContain("꺼져");
+  });
+  it("곧 실행이면 그렇게 적는다", () => {
+    expect(autoSendOutlookText(autoSendOutlook(base, [], kst(2026, 12, 7, 9, 30), 2026, 11))).toContain("곧");
   });
 });
