@@ -36,11 +36,21 @@ export async function GET(req: Request) {
     );
 
   const company = await getCompany();
-  // payer=biz — 별도 사업장이 보내는 사업소득(비율제 근로자의 근로소득 상한 초과분)만 담은 파일.
-  // 출금 계좌가 다른 사업자라 이 회사 파일과 섞지 않는다(lib/ratio-employee.ts).
+  // payer=biz — **별도 사업장(2관)이 보내는 돈**만 담은 파일: 사업소득(비율제 근로자의 근로소득 상한 초과분)과
+  // 경업금지 보상금(v1.79.0 — 보상금의 지급처가 그 사업장이다). 출금 계좌가 다른 사업자라 이 회사 파일과 섞지 않는다
+  // (lib/bank-transfer.ts · lib/ratio-employee.ts).
   const biz = searchParams.get("payer") === "biz";
   if (biz && !company.bizPayer)
-    return NextResponse.json({ error: bizPayerMissingMessage(company.bizPayerMissing) }, { status: 400 });
+    return NextResponse.json(
+      {
+        error:
+          // 보상금만 있는 달에 '근로소득 상한을 넘은 비율급은…' 으로만 답하면 무엇 때문에 막혔는지 알 수 없다
+          (records.some((r) => (r.nonCompeteP ?? 0) > 0)
+            ? "경업금지 보상금은 별도 사업장(2관)이 지급합니다 — 그 사업장 정보가 있어야 이체 파일을 만들 수 있습니다. "
+            : "") + bizPayerMissingMessage(company.bizPayerMissing),
+      },
+      { status: 400 }
+    );
   const {
     buffer,
     rows,
@@ -49,12 +59,15 @@ export async function GET(req: Request) {
     bizExcluded,
     bizToSalaryAccount,
     nonCompeteSplit,
+    nonCompeteExcluded,
     nonCompeteShort,
     total,
   } = buildBankTransferWorkbook({
     year,
     month,
     alias: biz ? company.bizPayer!.alias : company.transferAlias,
+    // 보상금 줄은 별도 사업장 파일에 실리지만 받는 사람 통장에는 예전 그대로 이 회사 약칭(「유쌤_보상금」)으로 찍힌다
+    nonCompeteAlias: company.transferAlias,
     records: records as any,
     payer: biz ? "BIZ" : "COMPANY",
   });
@@ -63,10 +76,13 @@ export async function GET(req: Request) {
       {
         error: biz
           ? missingAccount.length
-            ? // 줄 돈은 있는데 받을 계좌가 없다 — '지급할 사업소득이 없다' 고 답하면 그 달 사업소득을 놓친다
-              `별도 사업장이 지급할 사업소득은 있지만 받을 계좌가 없습니다: ${missingAccount.join(", ")}. 직원 정보의 사업소득용 계좌(또는 급여 계좌)를 확인하세요.`
-            : `${year}년 ${month}월에는 별도 사업장이 지급할 사업소득(근로소득 상한 초과분)이 없습니다.`
-          : "이체할 줄이 없습니다. 직원 정보에 은행·계좌번호가 입력돼 있는지 확인하세요.",
+            ? // 줄 돈은 있는데 받을 계좌가 없다 — '지급할 돈이 없다' 고 답하면 그 달 지급분을 놓친다
+              `별도 사업장이 지급할 금액은 있지만 받을 계좌가 없습니다: ${missingAccount.join(", ")}. 직원 정보의 급여 계좌(사업소득은 사업소득용 계좌)를 확인하세요.`
+            : `${year}년 ${month}월에는 별도 사업장이 지급할 금액(경업금지 보상금 · 근로소득 상한 초과분 사업소득)이 없습니다.`
+          : nonCompeteExcluded.length || bizExcluded.length
+            ? // 이 회사가 보낼 줄은 없지만 별도 사업장이 보낼 돈이 있다 — '줄이 없다' 로만 답하면 그 돈을 놓친다
+              "이 회사 계좌에서 보낼 줄이 없습니다 — 이 달 지급분은 별도 사업장(경업금지 보상금·사업소득) 몫뿐입니다. '🏦 별도 사업장 이체 파일' 을 받으세요."
+            : "이체할 줄이 없습니다. 직원 정보에 은행·계좌번호가 입력돼 있는지 확인하세요.",
       },
       { status: 400 }
     );
@@ -81,8 +97,9 @@ export async function GET(req: Request) {
       `${year}.${month} ${biz ? `별도 사업장(${company.bizPayer!.name}) ` : ""}은행 이체 파일 내려받기 — ${rows.length}건 / ${total.toLocaleString()}원` +
       (missingAccount.length ? ` (계좌 없음 ${missingAccount.length}명 제외)` : "") +
       (bizToSalaryAccount.length ? ` (사업소득용 계좌가 없어 급여 계좌로 ${bizToSalaryAccount.length}명)` : "") +
-      // 경업금지 보상금을 급여와 다른 줄(「약칭_보상금」)로 낸 달 — 건수에 그 줄이 들어 있다
-      (nonCompeteSplit.length ? ` (경업금지 보상금 ${nonCompeteSplit.length}명 별도 줄)` : ""),
+      // 경업금지 보상금 — 별도 사업장 파일에는 그 줄(「약칭_보상금」)이 건수에 들어 있고, 이 회사 파일에서는 빠져 있다
+      (nonCompeteSplit.length ? ` (경업금지 보상금 ${nonCompeteSplit.length}명 줄 포함)` : "") +
+      (nonCompeteExcluded.length ? ` (경업금지 보상금 ${nonCompeteExcluded.length}명은 별도 사업장 파일)` : ""),
     meta:
       missingAccount.length || bizToSalaryAccount.length || nonCompeteShort.length
         ? {
@@ -108,6 +125,8 @@ export async function GET(req: Request) {
           zeroAmount,
           // 이 회사 파일에서 빠진 별도 사업장 몫 — 화면이 '별도 사업장 이체 파일' 을 따로 받으라고 알린다
           bizExcluded,
+          // 이 회사 파일에서 빠진 경업금지 보상금 — 별도 사업장(2관)이 지급한다. 같은 파일을 따로 받아야 나간다
+          nonCompeteExcluded,
           // 별도 사업장 파일에서 사업소득용 계좌가 없어 급여 계좌로 보내는 사람 — 통장을 가르려면 직원 정보에 넣어야 한다
           bizToSalaryAccount,
           // 실지급액이 경업금지 보상금보다 적어 보상금 줄이 그 금액에 못 미친 사람(「이름(보상금 X원 중 Y원)」)

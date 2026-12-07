@@ -168,7 +168,8 @@ function CompanyCard({ company, onSave }: any) {
           <input className="input" placeholder="유쌤" value={f.transferAlias} onChange={(e) => set("transferAlias", e.target.value)} />
           <p className="text-[11px] text-slate-400 mt-1">
             은행 이체 파일에서 직원 통장에 <b>{(f.transferAlias || "유쌤")}_7월급여</b> 로 찍힙니다. 경업금지
-            보상금은 급여와 다른 줄로 나가 <b>{nonCompeteDepositMemo(f.transferAlias || "유쌤")}</b> 으로 찍힙니다.
+            보상금은 <b>별도 사업장 이체 파일</b>에 실리고, 직원 통장에는{" "}
+            <b>{nonCompeteDepositMemo(f.transferAlias || "유쌤")}</b> 으로 찍힙니다.
           </p>
         </F>
         <F l="회사주소" full><input className="input" value={f.address} onChange={(e) => set("address", e.target.value)} /></F>
@@ -179,7 +180,9 @@ function CompanyCard({ company, onSave }: any) {
         <p className="text-xs text-slate-500 mt-1 mb-3 leading-relaxed break-keep">
           <b>비율제 근로계약</b>에 근로소득 상한을 둔 직원의, 상한을 넘은 비율급을 <b>사업소득(3.3%)</b>으로 지급하는
           사업자입니다. 이 사업장 명의로 「용역위탁계약서」(근로계약서와 함께)·「사업소득 지급명세서」·세무 자료 별도
-          시트·별도 이체 파일이 나갑니다. 그런 직원이 없으면 비워 두세요.
+          시트·별도 이체 파일이 나갑니다. <b>경업금지 보상금</b>도 이 사업장(2관)이 지급합니다 — 세무 자료의
+          「경업금지보상금」 시트와 <b>별도 사업장 이체 파일</b>의 보상금 줄이 이 사업장 몫입니다. 그런 직원이 없으면
+          비워 두세요.
         </p>
         <div className="grid md:grid-cols-3 gap-4">
           <F l="상호"><input className="input" value={f.bizPayerName} onChange={(e) => set("bizPayerName", e.target.value)} /></F>
@@ -190,6 +193,8 @@ function CompanyCard({ company, onSave }: any) {
             <input className="input" placeholder={f.bizPayerName || "비우면 상호"} value={f.bizPayerAlias} onChange={(e) => set("bizPayerAlias", e.target.value)} />
             <p className="text-[11px] text-slate-400 mt-1">
               별도 사업장 이체 파일에서 <b>{(f.bizPayerAlias || f.bizPayerName || "상호")}_7월사업소득</b> 으로 찍힙니다.
+              같은 파일의 경업금지 보상금 줄은 위의 이 회사 약칭(
+              <b>{nonCompeteDepositMemo(f.transferAlias || "유쌤")}</b>)으로 찍힙니다.
             </p>
           </F>
           <F l="주소" full><input className="input" value={f.bizPayerAddress} onChange={(e) => set("bizPayerAddress", e.target.value)} /></F>
@@ -209,8 +214,8 @@ function CompanyCard({ company, onSave }: any) {
         </div>
         {bizPartial && (
           <p className="text-xs text-amber-700 mt-2">
-            상호·사업자등록번호·대표자·주소를 모두 넣어야 용역위탁계약서·사업소득 지급명세서·별도 이체 파일을 만들 수
-            있습니다.
+            상호·사업자등록번호·대표자·주소를 모두 넣어야 용역위탁계약서·사업소득 지급명세서·별도 이체 파일(경업금지
+            보상금 포함)을 만들 수 있습니다.
           </p>
         )}
       </div>

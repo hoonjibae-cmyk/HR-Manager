@@ -501,8 +501,8 @@ export default function PayrollClient({
 
   /**
    * 은행 파일이체(대량이체)용 파일 — 세후 실지급액이 그대로 돈이 되어 나간다.
-   * `biz` 면 별도 사업장이 보내는 사업소득(비율제 근로자의 근로소득 상한 초과분)만 담은 파일이다 —
-   * 출금 계좌가 다른 사업자라 이 회사 파일과 따로 받는다.
+   * `biz` 면 별도 사업장(2관)이 보내는 돈만 담은 파일이다 — 경업금지 보상금(v1.79.0)과 사업소득(비율제 근로자의
+   * 근로소득 상한 초과분). 출금 계좌가 다른 사업자라 이 회사 파일과 따로 받는다.
    */
   async function exportForBank(biz = false) {
     setBusy(biz ? "bankBiz" : "bank");
@@ -522,8 +522,17 @@ export default function PayrollClient({
               ? `계좌가 없어 빠진 ${w.missingAccount.length}건: ${w.missingAccount.join(", ")}\n→ 직원 정보에 은행·계좌번호를 넣은 뒤 다시 받으세요.`
               : "",
             w.zeroAmount?.length ? `지급액이 0원이라 빠진 직원: ${w.zeroAmount.join(", ")}` : "",
-            w.bizExcluded?.length
-              ? `별도 사업장이 지급하는 사업소득(근로소득 상한 초과분)은 이 파일에서 뺐습니다: ${w.bizExcluded.join(", ")}\n→ '🏦 별도 사업장 이체 파일' 을 따로 받아 그 사업장 계좌로 올리세요.`
+            // 별도 사업장(2관)이 보내는 돈 — 경업금지 보상금과 사업소득은 이 회사 파일에 없다. 그 사업장 파일을 따로
+            // 받아 올리지 않으면 그 돈이 지급되지 않는다(매달 뜨더라도 알린다 — 빠뜨리면 미지급이다)
+            w.nonCompeteExcluded?.length || w.bizExcluded?.length
+              ? `별도 사업장이 지급하는 금액은 이 파일에서 뺐습니다.` +
+                (w.nonCompeteExcluded?.length
+                  ? `\n· 경업금지 보상금 ${w.nonCompeteExcluded.length}명: ${w.nonCompeteExcluded.join(", ")}`
+                  : "") +
+                (w.bizExcluded?.length
+                  ? `\n· 사업소득(근로소득 상한 초과분) ${w.bizExcluded.length}명: ${w.bizExcluded.join(", ")}`
+                  : "") +
+                `\n→ '🏦 별도 사업장 이체 파일' 을 따로 받아 그 사업장 계좌로 올리세요.`
               : "",
             // 별도 사업장 파일 — 사업소득용 계좌가 없으면 급여(근로소득) 계좌로 나간다. 통장을 가르려던 사람이
             // 모르고 지나가지 않게 알린다(막지는 않는다 — 한 통장으로 받는 것도 정상이다)
@@ -913,17 +922,18 @@ export default function PayrollClient({
               className="btn-outline"
               onClick={() => exportForBank(false)}
               disabled={!!busy}
-              title="세후 실지급액을 은행 파일이체(대량이체)에 올릴 수 있는 엑셀로 받습니다 — 퇴직유보금과 경업금지 보상금은 급여와 다른 줄로 나갑니다"
+              title="세후 실지급액을 은행 파일이체(대량이체)에 올릴 수 있는 엑셀로 받습니다 — 퇴직유보금은 급여와 다른 줄로 나가고, 경업금지 보상금은 별도 사업장 이체 파일에 실립니다"
             >
               {busy === "bank" ? "만드는 중…" : "🏦 은행 이체 파일"}
             </button>
-            {/* 비율제 근로자의 근로소득 상한 초과분 — 별도 사업장 계좌에서 나가는 돈이라 파일을 따로 낸다 */}
-            {recs.some((r) => (r.bizIncomeP ?? 0) > 0) && (
+            {/* 별도 사업장(2관) 계좌에서 나가는 돈이라 파일을 따로 낸다 — 경업금지 보상금(v1.79.0)과 비율제 근로자의
+                근로소득 상한 초과분. 어느 쪽이든 있는 달에 보인다 */}
+            {recs.some((r) => (r.bizIncomeP ?? 0) > 0 || (r.nonCompeteP ?? 0) > 0) && (
               <button
                 className="btn-outline"
                 onClick={() => exportForBank(true)}
                 disabled={!!busy}
-                title="비율제 근로자의 근로소득 상한 초과분(사업소득 3.3% 공제 후)을 별도 사업장 계좌에서 보내는 이체 파일입니다"
+                title="별도 사업장(2관) 계좌에서 보내는 이체 파일입니다 — 경업금지 보상금과 비율제 근로자의 근로소득 상한 초과분(사업소득 3.3% 공제 후)이 실립니다"
               >
                 {busy === "bankBiz" ? "만드는 중…" : "🏦 별도 사업장 이체 파일"}
               </button>

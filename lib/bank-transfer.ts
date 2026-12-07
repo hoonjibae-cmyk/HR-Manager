@@ -16,9 +16,21 @@
 //
 // **경업금지 보상금도 급여와 다른 줄이다**(v1.69 요청 — 「'유쌤_보상금' 항목으로 기재하여 본 급여와 분할」).
 // 계약서가 보상금을 「임금 항목과 구분하여 지급」한다고 적으므로(근로계약서 제4조 · 위탁계약서 제5조는 「수수료와
-// 별도로」) 이체도 섞지 않는다. 통장은 따로 없다 — **급여 계좌로 가는 줄이 하나 더 생길 뿐**이고, 본 줄(급여·
-// 사업소득)에서 그만큼 빠지므로 나가는 돈의 합계는 그대로다. 세무 시트가 보상금을 「복리후생비_비과세」 열로
-// 가른 달은 시트의 입금액 = 급여 줄, 복리후생비_비과세 = 보상금 줄로 한 줄씩 맞는다(lib/payroll-export.ts).
+// 별도로」) 이체도 섞지 않는다.
+//
+// **그 줄은 이 회사 파일이 아니라 별도 사업장(2관) 파일에 실린다**(v1.79.0 요청 — 「급여이체 엑셀 파일을 생성할 때
+// 경업금지보상금은 2관학원 소속으로」). 보상금의 실제 지급처는 설정의 별도 사업장(2관)이고 세무 자료도 그 사업장의
+// 「경업금지보상금」 시트로 낸다(v1.73 — lib/payroll-export.ts). 출금 계좌가 다른 사업자라 이 회사 파일에 섞을 수 없다.
+//  · 이 회사 파일: 본 줄(급여·사업소득)에서 보상금 몫이 빠지고, 누구의 보상금이 빠졌는지 돌려준다(`nonCompeteExcluded` —
+//    화면이 별도 사업장 파일을 따로 받으라고 알린다. 조용히 빠지면 보상금이 지급되지 않는다).
+//  · 별도 사업장 파일: 사업소득(상한 초과분) 줄 다음에 보상금 줄이 실린다.
+//  · **받는 통장은 그대로 급여 계좌**이고(사업소득용 계좌·유보금 통장이 있어도), 받는 사람 통장에 찍히는 문구도
+//    그대로 「유쌤_보상금」이다(`nonCompeteAlias` — 이 회사의 약칭. 지급처가 바뀌어도 직원이 보는 글자는 같다).
+//  · **금액은 보상금 명세서·세무 자료의 차인지급액과 같다**(`splitNonCompeteStatement`). 근로계약(4대보험)은 공제가
+//    근로소득에 남아 보상금 금액 그대로이고, 3.3% 원천징수 기록(위탁·사업소득)은 저장된 소득세·지방소득세를 지급액
+//    비율로 나눈 몫을 뺀다 — 지급처가 갈리면 각자 자기 지급분의 차인지급액을 보내야 명세서·세무 시트와 한 줄씩 맞는다
+//    (세무 시트 본표의 입금액 = 이 회사 줄, 「경업금지보상금」 시트의 차인지급액 = 보상금 줄).
+//  두 파일을 더하면 나가는 돈의 합계는 예전 그대로다.
 //
 // **받는 통장은 셋까지 갈린다** — 급여(근로소득) 계좌 · 퇴직유보금 계좌 · 사업소득용 계좌(v1.62).
 // 사업소득용 계좌는 비율제 근로계약의 근로소득 상한 초과분, 곧 **별도 사업장이 보내는 사업소득**을 받는
@@ -29,6 +41,7 @@
 import * as XLSX from "xlsx";
 import { isContractorContract, isRatioEmployee } from "./constants";
 import { recordSplit } from "./ratio-employee";
+import { splitNonCompeteStatement } from "./non-compete-statement";
 import {
   bizIncomeDestination,
   maskAccount,
@@ -66,10 +79,18 @@ export interface TransferPayrollRecord {
   bizTaxD?: number | null;
   bizLocalTaxD?: number | null;
   /**
-   * 경업금지 보상금 — `net` 안에 들어 있다. 이 회사 파일에서 **급여와 다른 줄**(「약칭_보상금」)로 갈라 낸다.
-   * 보상금은 언제나 이 회사가 지급하므로 별도 사업장 파일에는 실리지 않는다.
+   * 경업금지 보상금 — `net` 안에 들어 있다. **별도 사업장(2관)이 지급한다**(v1.79.0): 이 회사 파일의 본 줄에서
+   * 빠지고, 별도 사업장 파일에 **급여와 다른 줄**(「약칭_보상금」)로 실린다.
    */
   nonCompeteP?: number | null;
+  /**
+   * 지급액 계·소득세·지방소득세 — 3.3% 원천징수 기록(위탁·사업소득)의 보상금 차인지급액을 낼 때 쓴다
+   * (보상금 명세서와 같은 배분 — `splitNonCompeteStatement`). 급여 기록을 그대로 넘기면 들어 있다.
+   * 지급액 계가 없으면 배분할 근거가 없어 보상금 금액 그대로 싣는다.
+   */
+  gross?: number | null;
+  incomeTaxD?: number | null;
+  localTaxD?: number | null;
   employee: {
     name: string;
     empNo: string;
@@ -125,15 +146,69 @@ function bizNetOf(r: TransferPayrollRecord): number {
     .biz?.net ?? 0;
 }
 
+/**
+ * 경업금지 보상금의 **차인지급액** — 보상금 명세서·세무 자료 「경업금지보상금」 시트의 차인지급액과 같은 수다
+ * (같은 함수 `splitNonCompeteStatement`). 없으면 0.
+ *  · 근로계약(4대보험): 공제는 근로소득에 남으므로 보상금 금액 그대로.
+ *  · 3.3% 원천징수 기록(위탁·사업소득): 저장된 소득세·지방소득세를 지급액 비율로 나눈 몫을 뺀다. 지급액 계가
+ *    없으면(배분할 근거가 없다) 보상금 금액 그대로 — 급여 기록을 넘기면 늘 들어 있다.
+ *  · 보상금이 본 지급분보다 큰 기록(명세서도 만들지 못한다)은 여기서 멈추지 않는다 — 보상금 금액으로 두면
+ *    부르는 쪽이 보낼 수 있는 돈(실지급액)까지로 묶고 알린다.
+ */
+function nonCompeteNetOf(r: TransferPayrollRecord): number {
+  const gross = Math.max(Math.round(r.nonCompeteP ?? 0), 0);
+  if (!gross) return 0;
+  if (r.incomeType !== "FREELANCE" || r.gross == null) return gross;
+  try {
+    return splitNonCompeteStatement({
+      gross: r.gross,
+      totalDeduct: 0,
+      net: r.net,
+      bizIncomeP: r.bizIncomeP,
+      bizTaxD: r.bizTaxD,
+      bizLocalTaxD: r.bizLocalTaxD,
+      nonCompeteP: gross,
+      incomeType: r.incomeType,
+      incomeTaxD: r.incomeTaxD ?? 0,
+      localTaxD: r.localTaxD ?? 0,
+    }).nonCompete.net;
+  } catch {
+    return gross;
+  }
+}
+
+/**
+ * 한 사람의 돈을 **지급처별 줄**로 가른다 — 이 회사 파일과 별도 사업장 파일이 같은 함수를 쓴다(둘을 따로 세면
+ * 한쪽에서 뺀 금액과 다른 쪽에 실은 금액이 어긋난다). 셋을 더하면 실지급액(`net`)이다.
+ *  · `biz` — 별도 사업장이 보내는 사업소득(근로소득 상한 초과분)
+ *  · `nonCompete` — 별도 사업장이 보내는 경업금지 보상금. 본 줄에 남은 돈(실지급액 − 사업소득)까지로 묶는다 —
+ *    급여에서 다 떼지 못한 공제가 보상금까지 깎은 달이다(`nonCompeteWant` 가 본래 보낼 금액).
+ *  · `main` — 이 회사가 보내는 본 줄(급여·사업소득). 0 이하면 줄이 없다.
+ */
+function payerSplit(r: TransferPayrollRecord): { biz: number; nonCompete: number; nonCompeteWant: number; main: number; own: number } {
+  const biz = bizNetOf(r);
+  const own = r.net - biz; // 사업소득을 뺀 나머지 — 예전의 '이 회사 몫'(보상금 포함)
+  const nonCompeteWant = nonCompeteNetOf(r);
+  const nonCompete = Math.min(nonCompeteWant, Math.max(own, 0));
+  return { biz, nonCompete, nonCompeteWant, main: own - nonCompete, own };
+}
+
 export interface BuildTransferArgs {
   year: number;
   month: number;
   /** 통장표시 앞에 붙는 학원 약칭 (Company.transferAlias, 별도 사업장 파일이면 그 사업장 약칭) */
   alias: string;
+  /**
+   * 경업금지 보상금 줄의 입금통장표시에 붙는 약칭 — **이 회사의 약칭**(Company.transferAlias)을 넘긴다.
+   * 보상금 줄은 별도 사업장 파일에 실리지만 받는 사람 통장에는 예전 그대로 「유쌤_보상금」으로 찍힌다
+   * (v1.69 에 요청한 글자). 생략하면 `alias`.
+   */
+  nonCompeteAlias?: string;
   records: TransferPayrollRecord[];
   /**
-   * 어느 지급처의 파일인가 — 기본은 이 회사. `"BIZ"` 면 별도 사업장이 보내는 사업소득(비율제 근로자의
-   * 근로소득 상한 초과분)만 싣는다. 출금 계좌가 다른 사업자라 **한 파일에 섞지 않는다**.
+   * 어느 지급처의 파일인가 — 기본은 이 회사. `"BIZ"` 면 **별도 사업장(2관)이 보내는 돈**만 싣는다:
+   * 사업소득(비율제 근로자의 근로소득 상한 초과분)과 경업금지 보상금. 출금 계좌가 다른 사업자라
+   * **한 파일에 섞지 않는다**.
    */
   payer?: "COMPANY" | "BIZ";
 }
@@ -151,11 +226,17 @@ export interface TransferPlan {
    * 통장으로 가르려면 직원 정보에 사업소득용 계좌를 넣어야 한다. 이 회사 파일에서는 늘 비어 있다.
    */
   bizToSalaryAccount: string[];
-  /** 경업금지 보상금을 급여와 다른 줄로 가른 사람 — 이 회사 파일에서만 생긴다 */
+  /** 경업금지 보상금 줄이 실린 사람 — **별도 사업장 파일**에서만 생긴다 */
   nonCompeteSplit: string[];
+  /**
+   * **이 회사 파일에서 빠진** 경업금지 보상금이 있는 사람 — 별도 사업장 파일을 따로 받아야 그 돈이 나간다.
+   * 별도 사업장 파일에서는 늘 비어 있다.
+   */
+  nonCompeteExcluded: string[];
   /**
    * 실지급액이 보상금보다 적어 **보상금 줄이 보상금 금액에 못 미친** 사람(「이름(보상금 X원 중 Y원)」).
    * 급여에서 다 떼지 못한 공제가 보상금까지 깎은 달이다 — 이체할 수 있는 돈은 실지급액뿐이라 그만큼만 싣고 알린다.
+   * 보상금 줄이 실리는 별도 사업장 파일에서만 생긴다.
    */
   nonCompeteShort: string[];
   total: number;
@@ -164,8 +245,9 @@ export interface TransferPlan {
 /**
  * 급여 기록 → 이체 줄.
  *
- * 순서는 학원이 쓰던 파일 그대로 **사업소득(위탁) → 급여 → (경업금지 보상금) → 퇴직유보금**. 은행 화면에서
- * 위에서부터 눈으로 훑으며 확인하는 순서라 섞이면 검토가 어렵다 — 보상금도 사람마다 끼워 넣지 않고 종류별로 모은다.
+ * 순서는 학원이 쓰던 파일 그대로 **사업소득(위탁) → 급여 → 퇴직유보금**(별도 사업장 파일은 사업소득 → 경업금지
+ * 보상금). 은행 화면에서 위에서부터 눈으로 훑으며 확인하는 순서라 섞이면 검토가 어렵다 — 보상금도 사람마다 끼워
+ * 넣지 않고 종류별로 모은다.
  *
  * 계좌가 비어 있으면 **줄을 만들지 않는다** — 빈칸으로 올리면 그 건만 실패하는 게 아니라
  * 파일 전체가 오류로 되돌아온다. 대신 누구인지 돌려주어 화면이 알린다.
@@ -179,36 +261,71 @@ export function buildTransferRows(args: BuildTransferArgs): TransferPlan {
   const bizExcluded: string[] = [];
   const bizToSalaryAccount: string[] = [];
   const nonCompeteSplit: string[] = [];
+  const nonCompeteExcluded: string[] = [];
   const nonCompeteShort: string[] = [];
+  // 보상금 줄의 통장 문구에 붙는 약칭 — 이 회사의 약칭(받는 사람 통장에는 지급처와 무관하게 같은 글자가 찍힌다)
+  const ncAlias = (args.nonCompeteAlias ?? "").trim() || alias;
 
-  // 별도 사업장 파일 — 상한 초과분만, 사업소득으로. 유보금·이 회사 급여는 싣지 않는다.
-  // 받는 통장은 사업소득용 계좌가 우선이고, 없으면 급여 계좌다(누가 그랬는지 돌려준다)
+  // 별도 사업장 파일 — 그 사업장이 보내는 돈만: 사업소득(상한 초과분)과 경업금지 보상금. 유보금·이 회사 급여는 싣지 않는다.
+  // 사업소득을 받는 통장은 사업소득용 계좌가 우선이고, 없으면 급여 계좌다(누가 그랬는지 돌려준다).
+  // 보상금은 언제나 급여 계좌로 간다(받는 통장은 지급처가 바뀌어도 그대로다).
   if (args.payer === "BIZ") {
+    // 보상금 줄도 이 회사 파일의 본 줄과 같은 차례(위탁 → 근로)로 모은다 — 두 파일을 나란히 놓고 대조하기 쉽게
+    const contractorNonCompete: TransferRow[] = [];
+    const nonCompete: TransferRow[] = [];
     for (const r of records) {
-      const amount = bizNetOf(r);
-      if (amount <= 0) continue;
       const e = r.employee;
-      const dest = bizIncomeDestination(e);
-      if (dest.source === "NONE") {
-        missingAccount.push(e.name);
-        continue;
+      const split = payerSplit(r);
+      // 급여 계좌도 없는 사람 — 사업소득 줄에서 이미 이름을 알렸으면 보상금 줄에서 되풀이하지 않는다
+      let named = false;
+      if (split.biz > 0) {
+        const dest = bizIncomeDestination(e);
+        if (dest.source === "NONE") {
+          missingAccount.push(e.name);
+          named = true;
+        } else if (dest.source === "INCOMPLETE") {
+          missingAccount.push(`${e.name}(사업소득용 계좌 — ${dest.bank ? "계좌번호" : "은행"} 빠짐)`);
+        } else {
+          if (dest.source === "PAY") bizToSalaryAccount.push(e.name);
+          rows.push({
+            bank: dest.bank,
+            account: dest.account,
+            amount: split.biz,
+            holder: dest.holder,
+            depositMemo: `${alias}_${mm}사업소득`,
+            withdrawMemo: `${e.name}_${mm}`,
+            kind: "PAY",
+            name: e.name,
+          });
+        }
       }
-      if (dest.source === "INCOMPLETE") {
-        missingAccount.push(`${e.name}(사업소득용 계좌 — ${dest.bank ? "계좌번호" : "은행"} 빠짐)`);
-        continue;
+      // 경업금지 보상금 — 금액은 보상금 명세서의 차인지급액이고, 보낼 수 있는 돈(실지급액 − 사업소득)까지로 묶는다
+      if (split.nonCompete > 0) {
+        const bank = normalizeBankName(e.bankName);
+        const account = normalizeAccountNo(e.bankAccount);
+        if (!bank || !account) {
+          if (!named) missingAccount.push(`${e.name}(보상금)`);
+          continue;
+        }
+        (incomeLabelOf(r) === "사업소득" ? contractorNonCompete : nonCompete).push({
+          bank,
+          account,
+          amount: split.nonCompete,
+          holder: (e.bankHolder || "").trim() || e.name,
+          // 통장 표시 문구는 lib/bank-account.ts — 설정 화면과 같은 글자를 쓴다
+          depositMemo: nonCompeteDepositMemo(ncAlias),
+          withdrawMemo: nonCompeteWithdrawMemo(e.name, month),
+          kind: "NONCOMPETE",
+          name: e.name,
+        });
+        nonCompeteSplit.push(e.name);
+        if (split.nonCompete < split.nonCompeteWant)
+          nonCompeteShort.push(
+            `${e.name}(보상금 ${split.nonCompeteWant.toLocaleString("ko-KR")}원 중 ${split.nonCompete.toLocaleString("ko-KR")}원)`
+          );
       }
-      if (dest.source === "PAY") bizToSalaryAccount.push(e.name);
-      rows.push({
-        bank: dest.bank,
-        account: dest.account,
-        amount,
-        holder: dest.holder,
-        depositMemo: `${alias}_${mm}사업소득`,
-        withdrawMemo: `${e.name}_${mm}`,
-        kind: "PAY",
-        name: e.name,
-      });
     }
+    rows.push(...contractorNonCompete, ...nonCompete);
     return {
       rows,
       missingAccount,
@@ -216,6 +333,7 @@ export function buildTransferRows(args: BuildTransferArgs): TransferPlan {
       bizExcluded,
       bizToSalaryAccount,
       nonCompeteSplit,
+      nonCompeteExcluded,
       nonCompeteShort,
       total: rows.reduce((a, r) => a + r.amount, 0),
     };
@@ -223,9 +341,6 @@ export function buildTransferRows(args: BuildTransferArgs): TransferPlan {
 
   const pay: TransferRow[] = [];
   const contractorPay: TransferRow[] = [];
-  // 보상금 줄도 본 줄과 같은 차례(위탁 → 근로)로 모은다 — 위에서 본 사람 순서 그대로 내려와야 대조하기 쉽다
-  const contractorNonCompete: TransferRow[] = [];
-  const nonCompete: TransferRow[] = [];
   const retention: TransferRow[] = [];
 
   for (const r of records) {
@@ -234,49 +349,27 @@ export function buildTransferRows(args: BuildTransferArgs): TransferPlan {
     const bank = normalizeBankName(e.bankName);
     const account = normalizeAccountNo(e.bankAccount);
     const label = incomeLabelOf(r);
-    // 별도 사업장이 보내는 몫은 이 회사 파일에서 뺀다(출금 계좌가 다르다)
-    const bizNet = bizNetOf(r);
-    if (bizNet > 0) bizExcluded.push(e.name);
-    const net = r.net - bizNet;
+    // 별도 사업장이 보내는 몫(사업소득·경업금지 보상금)은 이 회사 파일에서 뺀다(출금 계좌가 다르다).
+    // 누구의 무엇이 빠졌는지 돌려준다 — 별도 사업장 파일을 따로 받아야 그 돈이 나간다.
+    const split = payerSplit(r);
+    if (split.biz > 0) bizExcluded.push(e.name);
+    if (split.nonCompete > 0) nonCompeteExcluded.push(e.name);
 
-    if (net > 0) {
+    if (split.main > 0) {
       if (!bank || !account) missingAccount.push(e.name);
-      else {
-        // 경업금지 보상금 — 본 줄에서 떼어 같은 계좌로 가는 다른 줄로 낸다. 금액은 **기록의 보상금 그대로**
-        // (명세서의 「경업금지 보상금」 줄과 같은 수)이고, 공제는 모두 본 줄에 남는다 — 두 줄의 합이 실지급액이다.
-        // 실지급액이 보상금보다 적으면 보낼 수 있는 돈이 그것뿐이라 보상금 줄을 실지급액까지로 묶고 알린다.
-        const want = Math.max(Math.round(r.nonCompeteP ?? 0), 0);
-        const comp = Math.min(want, net);
-        const main = net - comp;
-        if (main > 0)
-          (label === "사업소득" ? contractorPay : pay).push({
-            bank,
-            account,
-            amount: main,
-            holder,
-            depositMemo: `${alias}_${mm}${label}`,
-            withdrawMemo: `${e.name}_${mm}`,
-            kind: "PAY",
-            name: e.name,
-          });
-        if (comp > 0) {
-          (label === "사업소득" ? contractorNonCompete : nonCompete).push({
-            bank,
-            account,
-            amount: comp,
-            holder,
-            // 통장 표시 문구는 lib/bank-account.ts — 세무 시트의 풀이 줄·설정 화면과 같은 글자를 쓴다
-            depositMemo: nonCompeteDepositMemo(alias),
-            withdrawMemo: nonCompeteWithdrawMemo(e.name, month),
-            kind: "NONCOMPETE",
-            name: e.name,
-          });
-          nonCompeteSplit.push(e.name);
-          if (comp < want)
-            nonCompeteShort.push(`${e.name}(보상금 ${want.toLocaleString("ko-KR")}원 중 ${comp.toLocaleString("ko-KR")}원)`);
-        }
-      }
-    } else {
+      else
+        (label === "사업소득" ? contractorPay : pay).push({
+          bank,
+          account,
+          amount: split.main,
+          holder,
+          depositMemo: `${alias}_${mm}${label}`,
+          withdrawMemo: `${e.name}_${mm}`,
+          kind: "PAY",
+          name: e.name,
+        });
+    } else if (split.own <= 0) {
+      // 보낼 돈이 아예 없다. (본 줄이 0 인데 보상금이 있으면 그 돈은 별도 사업장 파일에 실린다 — 0원이 아니다)
       zeroAmount.push(e.name);
     }
 
@@ -299,7 +392,7 @@ export function buildTransferRows(args: BuildTransferArgs): TransferPlan {
     }
   }
 
-  rows.push(...contractorPay, ...pay, ...contractorNonCompete, ...nonCompete, ...retention);
+  rows.push(...contractorPay, ...pay, ...retention);
   return {
     rows,
     missingAccount,
@@ -307,6 +400,7 @@ export function buildTransferRows(args: BuildTransferArgs): TransferPlan {
     bizExcluded,
     bizToSalaryAccount,
     nonCompeteSplit,
+    nonCompeteExcluded,
     nonCompeteShort,
     total: rows.reduce((a, r) => a + r.amount, 0),
   };
