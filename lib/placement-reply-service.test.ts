@@ -1,6 +1,6 @@
 vi.mock('./placement-consultations',()=>({dispatchConsultations:vi.fn()}));
 import {beforeEach,describe,expect,it,vi} from 'vitest';
-const mocks=vi.hoisted(()=>({db:{employee:{findFirst:vi.fn()},placementSlackThread:{upsert:vi.fn(),findUnique:vi.fn(),findUniqueOrThrow:vi.fn(),create:vi.fn(),update:vi.fn(),updateMany:vi.fn()},placementSlackReply:{findUnique:vi.fn(),findUniqueOrThrow:vi.fn(),findFirst:vi.fn(),findMany:vi.fn(),update:vi.fn(),updateMany:vi.fn(),count:vi.fn(),upsert:vi.fn()},placementSlackResult:{findUnique:vi.fn(),findUniqueOrThrow:vi.fn(),update:vi.fn(),updateMany:vi.fn()},placementSlackEvent:{upsert:vi.fn(),updateMany:vi.fn(),findMany:vi.fn(),findUniqueOrThrow:vi.fn(),update:vi.fn()}}}));
+const mocks=vi.hoisted(()=>({db:{employee:{findFirst:vi.fn()},placementSlackThread:{upsert:vi.fn(),findUnique:vi.fn(),findUniqueOrThrow:vi.fn(),create:vi.fn(),update:vi.fn(),updateMany:vi.fn()},placementSlackReply:{findUnique:vi.fn(),findUniqueOrThrow:vi.fn(),findFirst:vi.fn(),findMany:vi.fn(),update:vi.fn(),updateMany:vi.fn(),count:vi.fn(),upsert:vi.fn()},placementSlackResult:{findFirst:vi.fn(),findUnique:vi.fn(),findUniqueOrThrow:vi.fn(),update:vi.fn(),updateMany:vi.fn()},placementSlackEvent:{upsert:vi.fn(),updateMany:vi.fn(),findMany:vi.fn(),findUniqueOrThrow:vi.fn(),update:vi.fn()}}}));
 vi.mock('./db',()=>({prisma:mocks.db}));
 import {dispatchPlacementReplies,enqueuePlacementEvent,handlePlacementAction,sendPlacementRequest} from './placement-reply-service';
 const id='b6aa6a58-49e0-4da7-9e11-52275f24bfa7';
@@ -9,6 +9,28 @@ const reply={id:'reply',threadId:id,replyTs:'1794447937.000001',versionTs:'17944
 const fetchMock=vi.fn();
 beforeEach(()=>{vi.resetAllMocks();vi.stubGlobal('fetch',fetchMock);fetchMock.mockResolvedValue({json:async()=>({ok:true,channel:'D1',ts:'1794447938.000001'})});mocks.db.placementSlackReply.updateMany.mockResolvedValue({count:1});mocks.db.placementSlackEvent.updateMany.mockResolvedValue({count:1});mocks.db.placementSlackEvent.findMany.mockResolvedValue([]);mocks.db.placementSlackReply.findMany.mockResolvedValue([]);mocks.db.placementSlackReply.findFirst.mockResolvedValue(null);});
 describe('placement delivery boundaries',()=>{
+ it('총점과 영역 점수가 같아도 답안지가 다르면 재시험 결과 댓글을 보낸다',async()=>{
+  const resultId='a6aa6a58-49e0-4da7-9e11-52275f24bfa7',score={raw:94,max:100},areas=[{area:'독해',earned:21,possible:24}];
+  const original={id,rootId:id,state:'sent',report:JSON.stringify({sourceScan:{id:'first'},score,areas})},current={id:resultId,rootId:id,state:'pending',report:JSON.stringify({sourceScan:{id:'second'},score,areas})};
+  mocks.db.placementSlackThread.findUnique.mockResolvedValue(thread);mocks.db.placementSlackResult.findUnique.mockResolvedValueOnce(current).mockResolvedValueOnce(original);mocks.db.placementSlackResult.findUniqueOrThrow.mockResolvedValue(current);mocks.db.placementSlackResult.findFirst.mockResolvedValue(original);mocks.db.placementSlackResult.updateMany.mockResolvedValue({count:1});
+  await sendPlacementRequest({requestId:id,resultId,studentName:'학생',requestedBy:'staff'},'요청',[{type:'image',image_url:`https://report.yussam.com/api/placement/summary/${resultId}`}]);
+  const payload=JSON.parse(fetchMock.mock.calls.find(c=>String(c[0]).endsWith('chat.postMessage'))![1].body);expect(payload.text).toContain('재시험 결과');expect(payload.text).not.toContain('성적 정정 결과');expect(payload.thread_ts).toBe(thread.rootTs);
+ });
+ it('이전 버전에서 대기열에 들어간 시험일·학교 변경은 실제 Slack 댓글 없이 완료 처리한다',async()=>{
+  const resultId='a6aa6a58-49e0-4da7-9e11-52275f24bfa7',report={sourceScan:{id:'same-scan'},score:{raw:94,max:100},areas:[{area:'독해',earned:21,possible:24}]};
+  const original={id,rootId:id,state:'sent',slackTs:thread.rootTs,report:JSON.stringify({...report,examDate:null})};
+  const current={id:resultId,rootId:id,state:'pending',report:JSON.stringify({...report,examDate:'2026-12-03',student:{school:'변경학교'}})};
+  mocks.db.placementSlackThread.findUnique.mockResolvedValue({...thread,originalBlocks:JSON.stringify([{type:'image',image_url:`https://report.yussam.com/api/placement/summary/${id}`}])});mocks.db.placementSlackResult.findUnique.mockResolvedValueOnce(current).mockResolvedValueOnce(original);mocks.db.placementSlackResult.findUniqueOrThrow.mockResolvedValue(current);mocks.db.placementSlackResult.findFirst.mockResolvedValue(original);
+  const result=await sendPlacementRequest({requestId:id,resultId,studentName:'학생',requestedBy:'staff'},'요청',[{type:'image',image_url:`https://report.yussam.com/api/placement/summary/${resultId}`}]);
+  expect(result.delivered).toBe(true);expect(fetchMock).not.toHaveBeenCalled();expect(mocks.db.placementSlackResult.updateMany).toHaveBeenCalledWith(expect.objectContaining({data:expect.objectContaining({state:'sent',slackTs:thread.rootTs})}));
+ });
+ it('최근 재시험 답안지의 점수 정정은 최초 답안지가 달라도 성적 정정 결과로 표시한다',async()=>{
+  const resultId='a6aa6a58-49e0-4da7-9e11-52275f24bfa7',report={sourceScan:{id:'second-scan'},score:{raw:94,max:100},areas:[]};
+  const original={id,rootId:id,state:'sent',report:JSON.stringify({...report,sourceScan:{id:'first-scan'}})},latest={id:'recent-result',rootId:id,state:'sent',report:JSON.stringify(report)},current={id:resultId,rootId:id,state:'pending',report:JSON.stringify({...report,score:{raw:95,max:100}})};
+  mocks.db.placementSlackThread.findUnique.mockResolvedValue(thread);mocks.db.placementSlackResult.findUnique.mockResolvedValueOnce(current).mockResolvedValueOnce(original);mocks.db.placementSlackResult.findUniqueOrThrow.mockResolvedValue(current);mocks.db.placementSlackResult.findFirst.mockResolvedValue(latest);mocks.db.placementSlackResult.updateMany.mockResolvedValue({count:1});
+  await sendPlacementRequest({requestId:id,resultId,studentName:'학생',requestedBy:'staff'},'요청',[{type:'image',image_url:`https://report.yussam.com/api/placement/summary/${resultId}`}]);
+  const payload=JSON.parse(fetchMock.mock.calls.find(c=>String(c[0]).endsWith('chat.postMessage'))![1].body);expect(payload.text).toContain('성적 정정 결과');expect(payload.text).not.toContain('재시험 결과');expect(payload.thread_ts).toBe(thread.rootTs);
+ });
  it('links a legacy bot request by its immutable image token, including roots with existing replies',async()=>{
   const resultId='a6aa6a58-49e0-4da7-9e11-52275f24bfa7';
   const original={id,rootId:id,state:'sent',report:JSON.stringify({sourceScan:{id:'first'}})};
