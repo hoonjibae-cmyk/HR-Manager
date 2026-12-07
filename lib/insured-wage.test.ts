@@ -18,7 +18,16 @@ import {
   INSURED_WAGE_REQUIRED_MESSAGE,
   BIZ_INCOME_CONFIRM_CONTRACTOR_MESSAGE,
   BIZ_INCOME_CONFIRM_NOTE,
+  INSURED_MONTHLY_DEPT,
+  insuredMonthlyApplies,
+  insuredMonthlyError,
+  resolveInsuredMonthly,
+  insuredMonthlyTotal,
+  insuredMonthlyWarning,
+  INSURED_MONTHLY_REQUIRED_MESSAGE,
+  INSURED_MONTHLY_NOTE,
 } from "./insured-wage";
+import { NON_COMPETE_REQUIRED_DEPT } from "./non-compete";
 
 const HOURLY_33 = { payScheme: "HOURLY", incomeType: "FREELANCE", isContractor: false };
 const TA = "조교팀";
@@ -273,5 +282,156 @@ describe("등록 화면에서 부서를 바꿀 때의 세무구분", () => {
       auto: false,
     });
     expect(incomeTypeOnDepartmentChange({ to: "", incomeType: "EMPLOYEE", auto: false }).incomeType).toBe("EMPLOYEE");
+  });
+});
+
+/* ───────────── 교수부의 3.3% 월급제 근로계약 — 4대보험 기준 월 지급 총액 (v1.78.0) ───────────── */
+//
+// 「3.3% 계약을 고집하는 선생님」의 계약서에 — 3.3% 로 받는 월 지급 총액과 별개로, 4대보험이 (소급해서라도) 적용되면
+// 그 금액이 아니라 얼마로 진행하는지를 적는다. 조교팀의 4대보험 기준 시급과 같은 틀의 월급제 짝이다.
+// 계약서·확인서 문구는 lib/insured-monthly-docs.test.ts 가 본다.
+
+const MONTHLY_33 = { payScheme: "MONTHLY", incomeType: "FREELANCE", isContractor: false };
+const FACULTY = "교수부";
+
+describe("4대보험 기준 월 지급 총액을 적는 계약 — 교수부의 월급제·인센티브 근로계약 + 세무구분 3.3%", () => {
+  it("교수부 · 월급제(또는 월급+인센티브) · 3.3% · 위탁 아님이면 적는다", () => {
+    expect(insuredMonthlyApplies(FACULTY, MONTHLY_33)).toBe(true);
+    expect(insuredMonthlyApplies(FACULTY, { ...MONTHLY_33, payScheme: "INCENTIVE" })).toBe(true);
+    expect(insuredMonthlyApplies("수학 교수부", MONTHLY_33)).toBe(true);
+    // 위탁 여부를 안 넘긴 것(null·undefined)은 위탁이 아닌 것으로 본다
+    expect(insuredMonthlyApplies(FACULTY, { payScheme: "MONTHLY", incomeType: "FREELANCE" })).toBe(true);
+  });
+
+  it("교수부가 아니면 적지 않는다 — 다른 부서의 3.3% 월급제 직원에게는 전환 시 급여를 정해 두지 않는다", () => {
+    for (const d of ["교육운영팀", "조교팀", "경영지원", "", null, undefined])
+      expect(insuredMonthlyApplies(d, MONTHLY_33)).toBe(false);
+  });
+
+  it("대상 부서는 근로계약서에 경업금지 조항이 들어가는 부서와 같다 — 부서 이름을 바꾸면 둘 다 고친다", () => {
+    expect(INSURED_MONTHLY_DEPT).toBe(NON_COMPETE_REQUIRED_DEPT);
+  });
+
+  it("4대보험 계약에는 적지 않는다 — 그 계약의 월 급여 총액이 곧 4대보험 금액이다", () => {
+    expect(insuredMonthlyApplies(FACULTY, { ...MONTHLY_33, incomeType: "EMPLOYEE" })).toBe(false);
+  });
+
+  it("시급제·완전비율제에는 적지 않는다 — '월 지급 총액' 이 없다", () => {
+    for (const payScheme of ["HOURLY", "RATIO"])
+      expect(insuredMonthlyApplies(FACULTY, { ...MONTHLY_33, payScheme })).toBe(false);
+  });
+
+  it("위탁계약(프리랜서)에는 적지 않는다 — 4대보험으로 '진행' 할 근로관계가 아니다", () => {
+    expect(insuredMonthlyApplies(FACULTY, { ...MONTHLY_33, isContractor: true })).toBe(false);
+  });
+
+  it("세무구분을 모르면(null) 적지 않는다 — 넘겨짚어 3.3% 문구를 넣지 않는다", () => {
+    expect(insuredMonthlyApplies(FACULTY, { payScheme: "MONTHLY", incomeType: null })).toBe(false);
+  });
+
+  it("시급제의 짝(조교팀 4대보험 기준 시급)과 한 계약에 함께 걸리지 않는다 — 급여형태가 가른다", () => {
+    // 부서 이름에 두 낱말이 다 들어 있어도 한 계약에는 둘 중 하나만 적는다
+    for (const payScheme of ["HOURLY", "MONTHLY", "INCENTIVE", "RATIO"]) {
+      const c = { ...MONTHLY_33, payScheme };
+      expect(insuredWageApplies("교수부 조교팀", c) && insuredMonthlyApplies("교수부 조교팀", c)).toBe(false);
+    }
+  });
+
+  it("대상인 새 계약은 필수다 — 안내 문구가 무엇을 넣어야 하는지와 빼는 길을 함께 적는다", () => {
+    expect(INSURED_MONTHLY_REQUIRED_MESSAGE).toContain("교수부");
+    expect(INSURED_MONTHLY_REQUIRED_MESSAGE).toContain("4대보험 기준 월 급여 총액");
+    expect(INSURED_MONTHLY_REQUIRED_MESSAGE).toContain("소급 적용");
+    expect(INSURED_MONTHLY_REQUIRED_MESSAGE).toContain("적지 않음");
+  });
+
+  it("화면의 한계 안내는 소급 기간의 차액 정산을 계약서가 적지 않는다는 것과 그 까닭을 적는다", () => {
+    expect(INSURED_MONTHLY_NOTE).toContain("소급 적용 기간");
+    expect(INSURED_MONTHLY_NOTE).toContain("차액");
+    expect(INSURED_MONTHLY_NOTE).toContain("정산·반환을 적지 않습니다");
+    expect(INSURED_MONTHLY_NOTE).toContain("최저임금");
+  });
+});
+
+describe("4대보험 기준 월 급여 총액 — 입력 검사와 저장", () => {
+  it("비어 있으면 통과(필수 여부는 따로 본다)", () => {
+    for (const v of [null, undefined, ""]) expect(insuredMonthlyError(v)).toBeNull();
+  });
+
+  it("1원 이상의 정수만 받는다", () => {
+    expect(insuredMonthlyError(3_600_000)).toBeNull();
+    expect(insuredMonthlyError("3600000")).toBeNull();
+    expect(insuredMonthlyError(0)).toMatch(/1원 이상/);
+    expect(insuredMonthlyError(-100)).toMatch(/1원 이상/);
+    expect(insuredMonthlyError(3_600_000.5)).toMatch(/정수/);
+    expect(insuredMonthlyError("삼백육십만원")).toMatch(/숫자/);
+  });
+
+  it("월 금액으로 보기에 너무 작은 값은 거른다 — 시급이나 만원 단위로 잘못 적은 것", () => {
+    expect(insuredMonthlyError(11_000)).toMatch(/너무 작습니다/); // 시급
+    expect(insuredMonthlyError(360)).toMatch(/너무 작습니다/); // 만원 단위
+    expect(insuredMonthlyError(99_999)).toMatch(/너무 작습니다/);
+    expect(insuredMonthlyError(100_000)).toBeNull();
+  });
+
+  it("대상 계약이면 넣은 값을 저장한다", () => {
+    expect(resolveInsuredMonthly({ raw: "3600000", fallback: null, ...MONTHLY_33, department: FACULTY })).toEqual({
+      value: 3_600_000,
+      error: null,
+    });
+  });
+
+  it("요청에 없으면(undefined) 기존 값을 잇는다 — 다른 칸만 고친 수정에서 지워지지 않게", () => {
+    expect(resolveInsuredMonthly({ raw: undefined, fallback: 3_600_000, ...MONTHLY_33, department: FACULTY })).toEqual({
+      value: 3_600_000,
+      error: null,
+    });
+  });
+
+  it("비워 보내면(null·빈 문자열) 지운다", () => {
+    expect(resolveInsuredMonthly({ raw: null, fallback: 3_600_000, ...MONTHLY_33, department: FACULTY }).value).toBeNull();
+    expect(resolveInsuredMonthly({ raw: "", fallback: 3_600_000, ...MONTHLY_33, department: FACULTY }).value).toBeNull();
+  });
+
+  it("대상이 아닌 계약으로 바꾸면 남은 값을 지운다 — 4대보험 계약서에 3.3% 문구가 남지 않게", () => {
+    const base = { raw: 3_600_000 as unknown, fallback: 3_600_000, ...MONTHLY_33, department: FACULTY as string | null };
+    expect(resolveInsuredMonthly({ ...base, incomeType: "EMPLOYEE" })).toEqual({ value: null, error: null });
+    expect(resolveInsuredMonthly({ ...base, raw: undefined, payScheme: "HOURLY" }).value).toBeNull();
+    expect(resolveInsuredMonthly({ ...base, raw: undefined, payScheme: "RATIO" }).value).toBeNull();
+    expect(resolveInsuredMonthly({ ...base, raw: undefined, isContractor: true }).value).toBeNull();
+    // 다른 부서 — 넣은 값도 저장하지 않는다(그 부서의 계약에는 이 칸이 없다)
+    for (const department of ["교육운영팀", "조교팀", "", null])
+      expect(resolveInsuredMonthly({ ...base, department })).toEqual({ value: null, error: null });
+  });
+
+  it("잘못된 값이면 저장하지 않고 이유를 돌려준다 — 대상이 아니면 그냥 지운다", () => {
+    const bad = resolveInsuredMonthly({ raw: 11_000, fallback: 3_600_000, ...MONTHLY_33, department: FACULTY });
+    expect(bad.value).toBeNull();
+    expect(bad.error).toMatch(/너무 작습니다/);
+    expect(
+      resolveInsuredMonthly({ raw: 11_000, fallback: null, ...MONTHLY_33, department: FACULTY, incomeType: "EMPLOYEE" })
+    ).toEqual({ value: null, error: null });
+  });
+});
+
+describe("4대보험 기준 월 지급 총액 — 계약서에 찍는 금액과 미리보기", () => {
+  it("계약서의 기준급여와 같은 꼴 — 직책수당을 더한다", () => {
+    expect(insuredMonthlyTotal(3_600_000, 0)).toBe(3_600_000);
+    expect(insuredMonthlyTotal(3_600_000, 200_000)).toBe(3_800_000);
+    expect(insuredMonthlyTotal(3_600_000, null)).toBe(3_600_000);
+  });
+
+  it("값이 없으면 0 — 직책수당만으로 금액을 지어내지 않는다", () => {
+    for (const v of [null, undefined, 0]) expect(insuredMonthlyTotal(v, 200_000)).toBe(0);
+  });
+
+  it("차액과 비율은 시급제와 같은 함수로 낸다", () => {
+    expect(insuredWageDiff(4_000_000, 3_600_000)).toEqual({ diff: -400_000, pct: -10 });
+  });
+
+  it("4대보험 기준 금액이 3.3% 기준 금액보다 낮지 않으면 알린다(막지는 않는다)", () => {
+    expect(insuredMonthlyWarning(4_000_000, 3_600_000)).toBeNull();
+    expect(insuredMonthlyWarning(4_000_000, 4_000_000)).toMatch(/같습니다/);
+    expect(insuredMonthlyWarning(4_000_000, 4_200_000)).toMatch(/높습니다/);
+    expect(insuredMonthlyWarning(4_000_000, null)).toBeNull();
   });
 });

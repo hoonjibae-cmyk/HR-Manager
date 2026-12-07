@@ -18,8 +18,14 @@ import { ratioFormSwitch } from "@/lib/ratio-employee";
 import NonCompeteField from "./NonCompeteField";
 import NonCompeteRatioField from "./NonCompeteRatioField";
 import InsuredWageField from "./InsuredWageField";
+import InsuredMonthlyField from "./InsuredMonthlyField";
 import HiddenAllowanceNotice from "./HiddenAllowanceNotice";
-import { insuredWageApplies, insuredWageError } from "@/lib/insured-wage";
+import {
+  insuredWageApplies,
+  insuredWageError,
+  insuredMonthlyApplies,
+  insuredMonthlyError,
+} from "@/lib/insured-wage";
 import { probationMonthOptions, probationOptionLabel } from "@/lib/probation";
 import { contractorIncomeType } from "@/lib/service-contract";
 
@@ -60,6 +66,11 @@ export interface ContractSnapshot {
   nonCompeteRatio: number | null;
   /** 4대보험 기준 시급 — 3.3% 시급제 근로계약만. 있으면 근로계약서 제4조 ① 아래에 찍힌다 */
   insuredHourlyWage: number | null;
+  /**
+   * 4대보험 기준 월 급여 총액 — 교수부의 3.3% 월급제·인센티브 근로계약만(v1.78.0). 있으면 근로계약서 제4조 ① 의
+   * 임금 항목 표 아래에 찍힌다
+   */
+  insuredMonthlyWage: number | null;
   note: string;
 }
 
@@ -102,6 +113,7 @@ export default function ContractEditForm({
     nonCompeteRatio:
       contract.nonCompeteRatio != null ? Math.round(contract.nonCompeteRatio * 10000) / 100 : "",
     insuredHourlyWage: (contract.insuredHourlyWage ?? "") as number | "",
+    insuredMonthlyWage: (contract.insuredMonthlyWage ?? "") as number | "",
   });
   const set = (k: string, v: any) => setF((p: any) => ({ ...p, [k]: v }));
   // 완전비율제는 계약 형태(위탁/근로)로, 그 밖은 위탁 체크칸으로 위탁 여부가 정해진다
@@ -128,6 +140,8 @@ export default function ContractEditForm({
   // 4대보험 기준 시급 — **조교팀**의 3.3% 시급제 근로계약만. 수정에서는 필수로 막지 않는다(옛 계약 오타 정정)
   const iwShape = { payScheme: f.payScheme, incomeType: f.incomeType, isContractor: contractorNow };
   const iwApplies = insuredWageApplies(department, iwShape);
+  // 4대보험 기준 월 급여 총액 — **교수부**의 3.3% 월급제·월급+인센티브 근로계약만(v1.78.0). 같은 규칙 — 수정에서는 막지 않는다
+  const imApplies = insuredMonthlyApplies(department, iwShape);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -143,6 +157,10 @@ export default function ContractEditForm({
     if (iwApplies) {
       const iwErr = insuredWageError(f.insuredHourlyWage === "" ? null : f.insuredHourlyWage);
       if (iwErr) return setErr(iwErr);
+    }
+    if (imApplies) {
+      const imErr = insuredMonthlyError(f.insuredMonthlyWage === "" ? null : f.insuredMonthlyWage);
+      if (imErr) return setErr(imErr);
     }
     setSaving(true);
     const res = await fetch(`/api/contracts/${contract.id}`, {
@@ -180,6 +198,7 @@ export default function ContractEditForm({
         nonCompeteRatio: ncrApplies && ncrFrac != null ? ncrFrac : null,
         // 대상이 아닌 계약으로 바꾸면 지운다(서버도 같은 규칙) — 4대보험 계약서에 3.3% 문구가 남지 않게
         insuredHourlyWage: iwApplies && f.insuredHourlyWage !== "" ? Number(f.insuredHourlyWage) : null,
+        insuredMonthlyWage: imApplies && f.insuredMonthlyWage !== "" ? Number(f.insuredMonthlyWage) : null,
         note: f.note || null,
       }),
     });
@@ -382,6 +401,14 @@ export default function ContractEditForm({
           value={f.insuredHourlyWage}
           onChange={(v) => set("insuredHourlyWage", v)}
           baseWage={f.baseWage}
+        />
+      )}
+      {imApplies && (
+        <InsuredMonthlyField
+          value={f.insuredMonthlyWage}
+          onChange={(v) => set("insuredMonthlyWage", v)}
+          baseWage={f.baseWage}
+          positionAllow={f.positionAllow}
         />
       )}
       {ncApplies && (

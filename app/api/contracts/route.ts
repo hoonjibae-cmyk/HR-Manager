@@ -6,7 +6,14 @@ import { templateKeyOf, normalizeContractTimeline, refreshEmployeeCard } from "@
 import { parseSchedule } from "@/lib/constants";
 import { parseProbationMonths, PROBATION_MONTHS } from "@/lib/probation";
 import { normalizeRatioTerms } from "@/lib/ratio-employee";
-import { resolveInsuredWage, insuredWageApplies, INSURED_WAGE_REQUIRED_MESSAGE } from "@/lib/insured-wage";
+import {
+  resolveInsuredWage,
+  insuredWageApplies,
+  INSURED_WAGE_REQUIRED_MESSAGE,
+  resolveInsuredMonthly,
+  insuredMonthlyApplies,
+  INSURED_MONTHLY_REQUIRED_MESSAGE,
+} from "@/lib/insured-wage";
 import {
   contractorIncomeType,
   contractorProbation,
@@ -153,29 +160,42 @@ export async function POST(req: Request) {
   // 대상이면 **새 계약마다 반드시 적는다**(계약서 제4조에 「4대보험으로 진행할 경우의 시급」으로 찍힌다).
   // 넣지 않으려면 화면에서 명시적으로 체크해야 하고(skipInsuredWage) 작업 이력에 남는다.
   // 요청에 없으면 지금 적용 중인 계약의 값을 잇는다.
-  const prevInsured =
-    body.insuredHourlyWage === undefined
-      ? (
-          await prisma.contract.findFirst({
-            where: { employeeId, status: { not: "DRAFT" }, startDate: { lte: startDate } },
-            orderBy: [{ startDate: "desc" }, { id: "desc" }],
-            select: { insuredHourlyWage: true },
-          })
-        )?.insuredHourlyWage ?? null
+  //
+  // **교수부**의 3.3% 월급제·월급+인센티브 근로계약은 같은 틀의 월급제 짝 — 4대보험 기준 월 급여 총액(v1.78.0).
+  // 계약서 제4조에 「4대보험에 가입(전환)하거나 소급하여 적용되는 경우에는 위 금액이 아니라 아래의 4대보험 기준 월 지급
+  // 총액을 기준급여로 하여 진행한다」로 찍힌다. 같은 규칙(새 계약마다 필수 · 같은 skipInsuredWage 로 뺀다)이고,
+  // 급여형태가 갈라 한 계약에 둘이 함께 걸리지 않는다.
+  const prevTerms =
+    body.insuredHourlyWage === undefined || body.insuredMonthlyWage === undefined
+      ? await prisma.contract.findFirst({
+          where: { employeeId, status: { not: "DRAFT" }, startDate: { lte: startDate } },
+          orderBy: [{ startDate: "desc" }, { id: "desc" }],
+          select: { insuredHourlyWage: true, insuredMonthlyWage: true },
+        })
       : null;
   const insuredShape = { payScheme, incomeType, isContractor };
   const iw = resolveInsuredWage({
     department: emp.department,
     raw: body.insuredHourlyWage,
-    fallback: prevInsured,
+    fallback: prevTerms?.insuredHourlyWage ?? null,
     ...insuredShape,
   });
   if (iw.error) return NextResponse.json({ error: iw.error }, { status: 400 });
+  const im = resolveInsuredMonthly({
+    department: emp.department,
+    raw: body.insuredMonthlyWage,
+    fallback: prevTerms?.insuredMonthlyWage ?? null,
+    ...insuredShape,
+  });
+  if (im.error) return NextResponse.json({ error: im.error }, { status: 400 });
   const iwMissing = insuredWageApplies(emp.department, insuredShape) && !iw.value;
-  const skipInsuredWage = iwMissing && body.skipInsuredWage === true;
-  if (iwMissing && !skipInsuredWage)
+  const imMissing = insuredMonthlyApplies(emp.department, insuredShape) && !im.value;
+  const skipInsuredWage = (iwMissing || imMissing) && body.skipInsuredWage === true;
+  if ((iwMissing || imMissing) && !skipInsuredWage)
     return NextResponse.json(
-      { error: INSURED_WAGE_REQUIRED_MESSAGE, code: "INSURED_WAGE_REQUIRED" },
+      iwMissing
+        ? { error: INSURED_WAGE_REQUIRED_MESSAGE, code: "INSURED_WAGE_REQUIRED" }
+        : { error: INSURED_MONTHLY_REQUIRED_MESSAGE, code: "INSURED_MONTHLY_REQUIRED" },
       { status: 400 }
     );
 
@@ -209,6 +229,7 @@ export async function POST(req: Request) {
         ratioMinGuarantee: numOrNull(body.ratioMinGuarantee, emp.ratioMinGuarantee),
         nonCompeteRatio: ncr.value,
         insuredHourlyWage: iw.value,
+        insuredMonthlyWage: im.value,
         isContractor,
         ratioEmployee,
         ratioWageCap: ratio.ratioWageCap,
@@ -256,7 +277,14 @@ export async function POST(req: Request) {
         (iw.value
           ? ` 3.3% 기준 시급 ${wage.baseWage.toLocaleString()}원 · 4대보험 기준 시급 ${iw.value.toLocaleString()}원.`
           : "") +
-        (skipInsuredWage ? ` 조교팀 3.3% 계약이지만 4대보험 기준 시급 없이 작성했습니다(관리자 선택).` : "") +
+        (im.value
+          ? ` 3.3% 기준 월 급여 총액 ${wage.baseWage.toLocaleString()}원 · 4대보험 기준 월 급여 총액 ${im.value.toLocaleString()}원.`
+          : "") +
+        (skipInsuredWage
+          ? iwMissing
+            ? ` 조교팀 3.3% 계약이지만 4대보험 기준 시급 없이 작성했습니다(관리자 선택).`
+            : ` 교수부 3.3% 계약이지만 4대보험 기준 월 급여 총액 없이 작성했습니다(관리자 선택).`
+          : "") +
         (serviceContractApplies({ payScheme, isContractor, ratioEmployee })
           ? ` 위탁용역업무계약(시급제 위탁)${(emp as any).isContractor ? "" : " — 근로계약에서 위탁으로 바꿔 작성"}.`
           : "") +
@@ -268,6 +296,7 @@ export async function POST(req: Request) {
         nonCompetePay: nc.value,
         nonCompeteRatio: ncr.value,
         ...(iw.value ? { insuredHourlyWage: iw.value } : {}),
+        ...(im.value ? { insuredMonthlyWage: im.value } : {}),
         ...(ratioEmployee ? { ratioEmployee: true, ratioWageCap: ratio.ratioWageCap } : {}),
         ...(skipNonCompete ? { skipNonCompete: true } : {}),
         ...(skipInsuredWage ? { skipInsuredWage: true } : {}),

@@ -27,6 +27,7 @@ import {
   bizIncomeFinalAsOf,
   bizIncomeFinalBlock,
   insuredWageApplies,
+  insuredMonthlyApplies,
   type BizIncomeConfirmVariant,
 } from "./insured-wage";
 import { carryoverFor } from "./leave-payout-service";
@@ -321,6 +322,8 @@ export async function genBizIncomeConfirm(employeeId: number, variant: BizIncome
   // 4대보험 기준 시급 — 조교팀의 3.3% 시급제 근로계약에만 실린다(확인서가 같은 판정으로 다시 거른다).
   // 기록(meta)에는 **실제로 문서에 실린 값**을 남긴다 — 일반 직원의 계약에 남아 있던 값을 적으면 문서와 어긋난다.
   const insuredHourlyWage = insuredWageApplies(cur.department, cur) ? shown?.insuredHourlyWage ?? null : null;
+  // 4대보험 기준 월 급여 총액 — 교수부의 3.3% 월급제·인센티브 근로계약에만 실린다(v1.78.0 — 같은 규칙)
+  const insuredMonthlyWage = insuredMonthlyApplies(cur.department, cur) ? shown?.insuredMonthlyWage ?? null : null;
   const html = confirmBusinessIncomeHtml({
     employee: empToDoc(cur),
     company,
@@ -329,6 +332,10 @@ export async function genBizIncomeConfirm(employeeId: number, variant: BizIncome
     date: new Date(Date.now() + 9 * 3600_000),
     insuredHourlyWage,
     hourlyWage: shown?.baseWage ?? cur.baseWage,
+    // 계약서 제4조와 같은 두 금액 — 그 계약의 월 급여 총액과 직책수당
+    insuredMonthlyWage,
+    monthlyWage: shown?.baseWage ?? cur.baseWage,
+    positionAllow: shown?.positionAllow ?? cur.positionAllow,
   });
   // 한 장짜리 서류다 — 회사 주소·이름이 길어 넘치면 서명란만 다음 장으로 밀리므로 한 장에 맞춰 줄인다
   // (대개는 첫 판에서 끝난다 — lib/pdf.ts 의 fitPages).
@@ -339,6 +346,7 @@ export async function genBizIncomeConfirm(employeeId: number, variant: BizIncome
     variant,
     contractId: shown?.id ?? null,
     insuredHourlyWage,
+    ...(insuredMonthlyWage ? { insuredMonthlyWage } : {}),
     ...(variant === "FINAL" ? { resignDate: emp.resignDate } : {}),
   });
   return { pdf, filename: `${label}_${emp.name}.pdf` };

@@ -25,14 +25,18 @@ import RatioContractField from "./RatioContractField";
 import { ratioFormSwitch, hasSplitIncome } from "@/lib/ratio-employee";
 import { bizIncomeAccountError } from "@/lib/bank-account";
 import InsuredWageField from "./InsuredWageField";
+import InsuredMonthlyField from "./InsuredMonthlyField";
 import ContractorField from "./ContractorField";
 import {
   defaultsToFreelance,
   incomeTypeOnDepartmentChange,
   insuredWageApplies,
   insuredWageError,
+  insuredMonthlyApplies,
+  insuredMonthlyError,
   mealAllowOnIncomeSwitch,
   INSURED_WAGE_REQUIRED_MESSAGE,
+  INSURED_MONTHLY_REQUIRED_MESSAGE,
 } from "@/lib/insured-wage";
 import { contractorOnTermsChange, contractorIncomeType, defaultsToServiceContract } from "@/lib/service-contract";
 
@@ -116,6 +120,8 @@ export default function EmployeeForm({
     skipNonCompete: false,
     // 초기 계약의 4대보험 기준 시급 — 3.3% 로 맺는 시급제 근로계약만(조교팀 필수). 이후 변경은 계약 이력에서
     insuredHourlyWage: "",
+    // 초기 계약의 4대보험 기준 월 급여 총액 — 교수부의 3.3% 월급제·인센티브 근로계약만(필수 — v1.78.0)
+    insuredMonthlyWage: "",
     skipInsuredWage: false,
     // 지금 세무구분이 '조교팀 기본값' 으로 들어간 것인가 — 부서를 다시 바꾸면 되돌리고, 손으로 고르면 내린다
     incomeAuto: false,
@@ -175,6 +181,10 @@ export default function EmployeeForm({
   const iwShape = { payScheme: f.payScheme, incomeType: f.incomeType, isContractor: contractorNow };
   const iwApplies = !editing && insuredWageApplies(f.department, iwShape);
   const iwMissing = iwApplies && !(Number(f.insuredHourlyWage) > 0);
+  // 4대보험 기준 월 급여 총액 — 초기 계약이 **교수부**의 3.3% 월급제·월급+인센티브 근로계약이면 넣는다(필수 — 서버도
+  // 다시 막는다. v1.78.0). 계약서 제4조에 「4대보험이 적용(소급 적용 포함)되는 경우의 월 지급 총액」으로 찍힌다.
+  const imApplies = !editing && insuredMonthlyApplies(f.department, iwShape);
+  const imMissing = imApplies && !(Number(f.insuredMonthlyWage) > 0);
 
   // 사업소득용 계좌 칸 — 근로소득(이 회사)과 사업소득(별도 사업장)을 함께 받는 직원에게만 보인다
   // (비율제 근로계약 + 근로소득 상한). 이미 값이 있으면 구조가 바뀐 뒤에도 보인다 — 숨기면 지울 길이 없다.
@@ -210,13 +220,18 @@ export default function EmployeeForm({
       if (iwErr) return setErr(iwErr);
     }
     if (iwMissing && !f.skipInsuredWage) return setErr(INSURED_WAGE_REQUIRED_MESSAGE);
+    if (imApplies) {
+      const imErr = insuredMonthlyError(f.insuredMonthlyWage === "" ? null : f.insuredMonthlyWage);
+      if (imErr) return setErr(imErr);
+    }
+    if (imMissing && !f.skipInsuredWage) return setErr(INSURED_MONTHLY_REQUIRED_MESSAGE);
     setSaving(true);
     // 보수조건은 계약이 정한다 — 수정 모드에서는 인적사항만 보낸다
     const {
       baseWage, positionAllow, mealAllow, carAllow,
       incThreshold, incPerStudent, ratioPercent, payScheme, incomeType, contractEnd,
       nonCompetePay, nonCompeteRatio, skipNonCompete, ratioEmployee, ratioWageCap,
-      insuredHourlyWage, skipInsuredWage, incomeAuto, isContractor, contractorAuto,
+      insuredHourlyWage, insuredMonthlyWage, skipInsuredWage, incomeAuto, isContractor, contractorAuto,
       ...personal
     } = f;
     // 칸이 보이지 않는데 값이 남아 있을 수 있다(등록 화면에서 넣었다가 계약 형태를 바꾼 경우) — 보이지 않는 계좌를 저장하지 않는다
@@ -253,7 +268,9 @@ export default function EmployeeForm({
           skipNonCompete: ncMissing ? !!f.skipNonCompete : false,
           // 대상이 아닌 초기 계약(4대보험·월급제·위탁)이면 보내지 않는다 — 서버도 지운다
           insuredHourlyWage: iwApplies && f.insuredHourlyWage !== "" ? Number(f.insuredHourlyWage) : null,
-          skipInsuredWage: iwMissing ? !!f.skipInsuredWage : false,
+          // 교수부의 3.3% 월급제·인센티브 초기 계약만 — 대상이 아니면 보내지 않는다(서버도 지운다)
+          insuredMonthlyWage: imApplies && f.insuredMonthlyWage !== "" ? Number(f.insuredMonthlyWage) : null,
+          skipInsuredWage: iwMissing || imMissing ? !!f.skipInsuredWage : false,
           schedule: JSON.stringify(schedule),
           createContract: true,
         };
@@ -648,6 +665,18 @@ export default function EmployeeForm({
               value={f.insuredHourlyWage}
               onChange={(v) => set("insuredHourlyWage", v)}
               baseWage={f.baseWage}
+              skip={f.skipInsuredWage}
+              onSkip={(v) => set("skipInsuredWage", v)}
+            />
+          </div>
+        )}
+        {imApplies && (
+          <div className="mt-4">
+            <InsuredMonthlyField
+              value={f.insuredMonthlyWage}
+              onChange={(v) => set("insuredMonthlyWage", v)}
+              baseWage={f.baseWage}
+              positionAllow={f.positionAllow}
               skip={f.skipInsuredWage}
               onSkip={(v) => set("skipInsuredWage", v)}
             />

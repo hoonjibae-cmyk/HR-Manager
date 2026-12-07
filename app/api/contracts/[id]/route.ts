@@ -13,7 +13,7 @@ import { parseSchedule } from "@/lib/constants";
 import { resolveNonCompetePay, resolveNonCompeteRatio } from "@/lib/non-compete";
 import { parseProbationMonths } from "@/lib/probation";
 import { normalizeRatioTerms } from "@/lib/ratio-employee";
-import { resolveInsuredWage } from "@/lib/insured-wage";
+import { resolveInsuredWage, resolveInsuredMonthly } from "@/lib/insured-wage";
 import { contractorIncomeType, contractorProbation } from "@/lib/service-contract";
 
 export const dynamic = "force-dynamic";
@@ -167,6 +167,18 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     });
     if (iw.error) return NextResponse.json({ error: iw.error }, { status: 400 });
     if (iw.value !== (cur.insuredHourlyWage ?? null)) data.insuredHourlyWage = iw.value;
+    // 4대보험 기준 월 급여 총액(교수부의 3.3% 월급제·인센티브 근로계약 — v1.78.0) — 같은 규칙이다. 안 보내면 저장값을
+    // 잇고, 4대보험·시급제·위탁으로 바꾸거나 교수부가 아니면 남은 값을 지운다. 필수 여부는 여기서 묻지 않는다.
+    const im = resolveInsuredMonthly({
+      department: owner?.department ?? null,
+      raw: "insuredMonthlyWage" in body ? body.insuredMonthlyWage : undefined,
+      fallback: cur.insuredMonthlyWage,
+      payScheme: scheme,
+      incomeType: merged.incomeType ?? owner?.incomeType ?? null,
+      isContractor: ratio.isContractor,
+    });
+    if (im.error) return NextResponse.json({ error: im.error }, { status: 400 });
+    if (im.value !== (cur.insuredMonthlyWage ?? null)) data.insuredMonthlyWage = im.value;
   }
 
   try {

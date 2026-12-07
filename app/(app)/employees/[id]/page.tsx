@@ -38,6 +38,8 @@ import { leaveWageBasis } from "@/lib/payroll";
 import { unpaidImpactsOfEmployee } from "@/lib/unpaid-leave-service";
 import {
   insuredWageApplies,
+  insuredMonthlyApplies,
+  insuredMonthlyTotal,
   bizIncomeConfirmApplies,
   bizIncomeFinalAsOf,
   bizIncomeFinalBlock,
@@ -127,6 +129,7 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
         ratioEmployee: shown.ratioEmployee,
         ratioWageCap: shown.ratioWageCap ?? null,
         insuredHourlyWage: shown.insuredHourlyWage ?? null,
+        insuredMonthlyWage: shown.insuredMonthlyWage ?? null,
       }
     : {
         payScheme: emp.payScheme,
@@ -146,6 +149,7 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
         ratioWageCap: emp.ratioWageCap ?? null,
         // 카드에는 거울이 없다 — 계약에만 적는 값이다
         insuredHourlyWage: null as number | null,
+        insuredMonthlyWage: null as number | null,
       };
   // 유급휴직·휴업의 원급여 재료(월 기준액 · 통상시급 · 1일 환산시간) — 휴직·휴업 카드가 「원급여의 70%」가
   // 얼마인지 미리 보여 준다(역일수 기준·소정근로일 기준 둘 다).
@@ -190,6 +194,9 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
   const formerEmp = isFormerEmployee(emp, todayYmd);
   // **조교팀**의 3.3% 시급제 근로계약 — 계약서 제4조에 4대보험 기준 시급을 함께 적는 계약(lib/insured-wage.ts)
   const insuredApplies = insuredWageApplies(emp.department, terms);
+  // **교수부**의 3.3% 월급제·월급+인센티브 근로계약 — 계약서 제4조에 4대보험 기준 월 지급 총액을 함께 적는 계약
+  // (v1.78.0 — 위의 월급제 짝. 급여형태가 갈라 둘이 함께 참이 되지 않는다)
+  const insuredMonthlyOn = insuredMonthlyApplies(emp.department, terms);
   // 확인서를 마지막으로 뽑은 날 — 누구에게 받았는지 헤아릴 때 쓴다(서명본은 인사서류함에 올린다)
   const [lastReconfirm, lastFinal] =
     bizConfirm || bizFinal
@@ -234,6 +241,18 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
         isContractor: c.isContractor,
       })
   );
+  // 교수부의 3.3% 월급제·인센티브 근로계약인데 4대보험 기준 월 급여 총액이 없는 계약 — 같은 규칙으로 짚는다
+  const imMissing = emp.contracts.filter(
+    (c) =>
+      (gov?.id === c.id || c.startDate > now) &&
+      c.files.length === 0 &&
+      !c.insuredMonthlyWage &&
+      insuredMonthlyApplies(emp.department, {
+        payScheme: paySchemeOf(c.templateKey),
+        incomeType: c.incomeType ?? emp.incomeType,
+        isContractor: c.isContractor,
+      })
+  );
 
   return (
     <div>
@@ -255,9 +274,11 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
         </div>
       )}
 
+      {/* 칸(grid item)에 min-w-0 — 격자 칸은 기본값이면 내용의 최소 폭보다 좁아지지 못한다. 발급 이력의 긴 문서 제목
+          (말줄임이라 줄바꿈이 없다)이 칸을 화면보다 넓혀 휴대폰에서 페이지가 옆으로 밀렸다(겪었다 — 3.3% 확인서를 뽑은 뒤) */}
       <div className="grid lg:grid-cols-3 gap-6">
         {/* 좌: 기본정보 */}
-        <div className="space-y-6">
+        <div className="space-y-6 min-w-0">
           <div className="card p-5">
             <h2 className="font-bold text-slate-800 mb-3">기본 정보</h2>
             <dl className="text-sm space-y-2">
@@ -344,9 +365,36 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
                   ) : null}
                 </>
               ) : (
-                <Row k={terms.payScheme === "HOURLY" ? (insuredApplies ? "시급 (3.3% 기준)" : "시급") : "월 급여 총액"}>
+                <Row
+                  k={
+                    terms.payScheme === "HOURLY"
+                      ? insuredApplies
+                        ? "시급 (3.3% 기준)"
+                        : "시급"
+                      : insuredMonthlyOn
+                        ? "월 급여 총액 (3.3% 기준)"
+                        : "월 급여 총액"
+                  }
+                >
                   {wonUnit(terms.baseWage)}
                 </Row>
+              )}
+              {insuredMonthlyOn && (
+                <>
+                  <Row k="└ 4대보험 기준">
+                    {terms.insuredMonthlyWage ? (
+                      <span className="text-slate-500 whitespace-nowrap">{wonUnit(terms.insuredMonthlyWage)}</span>
+                    ) : (
+                      <span className="text-amber-700">미지정</span>
+                    )}
+                  </Row>
+                  {/* 설명은 줄 밖에 둔다 — 값 칸에 넣으면 라벨이 꺾인다 */}
+                  <div className="text-[11px] text-slate-400 text-right -mt-1 break-keep">
+                    {terms.insuredMonthlyWage
+                      ? "4대보험이 적용(소급 적용 포함)되면 이 금액으로 진행 (근로계약서 제4조)"
+                      : "계약서에 「4대보험 기준 월 지급 총액」이 들어가지 않습니다"}
+                  </div>
+                </>
               )}
               {insuredApplies && (
                 <>
@@ -451,7 +499,7 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
         </div>
 
         {/* 중앙: 연차 + 계약 */}
-        <div className="space-y-6">
+        <div className="space-y-6 min-w-0">
           {isContractorContract(emp) && emp.payScheme === "RATIO" ? (
             <div className="card p-5">
               <h2 className="font-bold text-slate-800 mb-2">연차 현황</h2>
@@ -551,6 +599,15 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
                 <b>조건 수정</b>에서 금액을 넣고 다시 발급하세요.
               </p>
             )}
+            {imMissing.length > 0 && (
+              <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mb-3 break-keep">
+                <b>4대보험 기준 월 급여 총액</b>이 정해지지 않아 계약서에 「4대보험이 적용(소급 적용 포함)되는 경우의 월
+                지급 총액」 문구가 들어가지 않는 3.3% 계약이 있습니다 (
+                {imMissing.map((c) => `${ymd(c.startDate)} 시작`).join(", ")}). 아직 서명 전이면 <b>조건 수정</b>에서
+                금액을 넣고 다시 발급하세요. 이미 서명한 계약이면 금액만 넣고 오른쪽 <b>3.3% 계약 확인서</b>(계약 중
+                재확인)로 받으면 됩니다 — 확인서에 같은 금액이 실립니다.
+              </p>
+            )}
             <div className="mb-3">
               <NewContractForm
                 emp={{
@@ -577,6 +634,8 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
                   // 카드에 거울이 없는 계약 전용 값 — 지금 계약에서 읽어 넘긴다(갱신 계약에 이어 적는다).
                   // 지금 계약이 그 문구를 적는 계약(조교팀 · 시급제 · 3.3%)일 때만 — 아니면 계약서에 없는 값이다
                   insuredHourlyWage: insuredApplies ? shown?.insuredHourlyWage ?? null : null,
+                  // 4대보험 기준 월 급여 총액 — 같은 규칙(지금 계약이 교수부 · 월급제/인센티브 · 3.3% 일 때만)
+                  insuredMonthlyWage: insuredMonthlyOn ? shown?.insuredMonthlyWage ?? null : null,
                   department: emp.department,
                   schedule: emp.schedule,
                   position: emp.position,
@@ -682,6 +741,13 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
                         isContractor: c.isContractor,
                       }) &&
                       ` · 4대보험 기준 시급 ${wonUnit(c.insuredHourlyWage ?? 0)}`}
+                    {(c.insuredMonthlyWage ?? 0) > 0 &&
+                      insuredMonthlyApplies(emp.department, {
+                        payScheme: paySchemeOf(c.templateKey),
+                        incomeType: c.incomeType ?? emp.incomeType,
+                        isContractor: c.isContractor,
+                      }) &&
+                      ` · 4대보험 기준 ${wonUnit(c.insuredMonthlyWage ?? 0)}`}
                     {(c.nonCompetePay ?? 0) > 0 && ` · 경업금지 보상금 ${wonUnit(c.nonCompetePay ?? 0)}`}
                     {(c.nonCompeteRatio ?? 0) > 0 && ` · 경업금지 보상금 매출의 ${ratioPctLabel(c.nonCompeteRatio ?? 0)}`}
                   </div>
@@ -751,6 +817,7 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
                         nonCompetePay: c.nonCompetePay ?? null,
                         nonCompeteRatio: c.nonCompeteRatio ?? null,
                         insuredHourlyWage: c.insuredHourlyWage ?? null,
+                        insuredMonthlyWage: c.insuredMonthlyWage ?? null,
                         note: c.note ?? "",
                       }}
                       deletable={emp.contracts.length > 1}
@@ -780,7 +847,7 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
         </div>
 
         {/* 우: 급여 + 문서 */}
-        <div className="space-y-6">
+        <div className="space-y-6 min-w-0">
           <div className="card p-5">
             <div className="flex items-center justify-between mb-3">
               <h2 className="font-bold text-slate-800">최근 급여</h2>
@@ -902,6 +969,22 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
                     : "지금 계약에 4대보험 기준 시급이 없어 확인서에 시급 문장이 빠집니다 — 함께 받으려면 계약 이력의 조건 수정에서 금액을 넣으세요(다시 뽑는 계약서에도 그 문구가 찍힙니다)."}
                 </p>
               )}
+              {/* 교수부의 3.3% 월급제·인센티브 계약 — 확인서에 계약서 제4조와 같은 두 금액이 실린다(v1.78.0) */}
+              {insuredMonthlyOn && (
+                <p
+                  className={`text-[11px] mt-1 leading-relaxed break-keep ${
+                    terms.insuredMonthlyWage ? "text-slate-500" : "text-amber-700"
+                  }`}
+                >
+                  {terms.insuredMonthlyWage
+                    ? `확인서에 4대보험 기준 월 지급 총액 ${wonUnit(
+                        insuredMonthlyTotal(terms.insuredMonthlyWage, terms.positionAllow)
+                      )}(현재 3.3% 기준 ${wonUnit(
+                        terms.baseWage + terms.positionAllow
+                      )})이 함께 적힙니다 — 4대보험에 가입(전환)하거나 소급하여 적용되는 경우의 금액입니다.`
+                    : "지금 계약에 4대보험 기준 월 급여 총액이 없어 확인서에 그 문장이 빠집니다 — 함께 받으려면 계약 이력의 조건 수정에서 금액을 넣으세요(다시 뽑는 계약서에도 그 문구가 찍힙니다)."}
+                </p>
+              )}
               <p className="text-[11px] text-slate-400 mt-2 leading-relaxed break-keep">{BIZ_INCOME_CONFIRM_NOTE}</p>
             </div>
           )}
@@ -931,7 +1014,8 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
               <ul className="text-xs space-y-1.5 text-slate-500">
                 {emp.documents.map((d) => (
                   <li key={d.id} className="flex justify-between">
-                    <span className="truncate">{d.title}</span>
+                    {/* 긴 제목(「사업소득세 신청 확인서(계약 중 재확인) - …」)은 말줄임(…)으로 자른다 — 위 격자 칸의 min-w-0 과 짝이다 */}
+                    <span className="truncate min-w-0">{d.title}</span>
                     <span className="text-slate-300 shrink-0 ml-2">{ymd(d.createdAt)}</span>
                   </li>
                 ))}

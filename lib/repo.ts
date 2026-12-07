@@ -206,6 +206,8 @@ export function contractToDoc(ct: any): DocContract {
     // 계약의 세무구분·4대보험 기준 시급 — 3.3% 시급제 근로계약서 제4조의 문구가 이 둘로 정해진다
     incomeType: ct.incomeType ?? null,
     insuredHourlyWage: ct.insuredHourlyWage ?? null,
+    // 4대보험 기준 월 급여 총액 — 교수부의 3.3% 월급제·인센티브 근로계약서 제4조(v1.78.0)
+    insuredMonthlyWage: ct.insuredMonthlyWage ?? null,
     fixedBaseHours: ct.fixedBaseHours,
     fixedOtHours: ct.fixedOtHours,
     fixedNightHours: ct.fixedNightHours,

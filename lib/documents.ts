@@ -13,7 +13,13 @@ import {
   ratioPctLabel,
 } from "./non-compete";
 import { bizPayerMissingMessage, DEFAULT_BIZ_PAYER_SERVICE, hasSplitIncome } from "./ratio-employee";
-import { insuredWageApplies, bizIncomeConfirmApplies, type BizIncomeConfirmVariant } from "./insured-wage";
+import {
+  insuredWageApplies,
+  insuredMonthlyApplies,
+  insuredMonthlyTotal,
+  bizIncomeConfirmApplies,
+  type BizIncomeConfirmVariant,
+} from "./insured-wage";
 import { serviceContractApplies, serviceDutyOf, SERVICE_CONTRACT_TITLE } from "./service-contract";
 
 /**
@@ -130,6 +136,14 @@ export interface DocContract {
    * 계약서는 예전 그대로다. lib/insured-wage.ts
    */
   insuredHourlyWage?: number | null;
+  /**
+   * 4대보험 기준 월 급여 총액 — **교수부의 3.3% 월급제·월급+인센티브 근로계약**에만(v1.78.0). 값이 있으면 제4조 ① 의
+   * 임금 항목 표 아래에 「위 기준급여는 3.3% 기준 월 지급 총액이다. … 4대보험에 가입(전환)하는 경우 또는 사유를
+   * 불문하고 4대보험이 소급하여 적용되는 경우에는 위 금액이 아니라 아래의 4대보험 기준 월 지급 총액을 기준급여로
+   * 하여 진행한다」와 그 금액(직책수당을 더한 기준급여 꼴)이 찍힌다. 없으면(또는 교수부가 아니면) 계약서는 예전
+   * 그대로다. lib/insured-wage.ts
+   */
+  insuredMonthlyWage?: number | null;
   /** 포괄임금 — 기본급 산정시간(월). 없으면 근로시간표에서 환산 */
   fixedBaseHours?: number | null;
   /** 포괄임금 — 약정(고정) 시간외근로시간(월) */
@@ -700,10 +714,42 @@ export function contractHtml(args: {
             nonCompetePaid
           )}</b>은 제8조에 따른 경업금지 의무의 대가로서 임금 항목과 구분하여 지급하고, 근로의 대가가 아니므로 통상시급의 산정에 포함하지 아니한다.`
         : `① "을"의 급여 산정 및 지급은 <b>${wonUnit(totalWage)}</b>을 기준급여로 하여 아래와 같은 임금 항목으로 포괄하여 지급한다.`;
+    // **교수부**의 3.3%(사업소득 원천징수) 월급제·월급+인센티브 근로계약 — 4대보험이 적용될 때의 월 지급 총액을
+    // ① 의 임금 항목 표 아래에 따로 적는다(2026-12 요청 — v1.78.0: 「3.3% 대상일 때 받는 월지급총액과 별개로, 추후에
+    // 4대보험으로 소급 적용을 원할 경우에는 그 금액이 아닌 다른 금액으로 진행한다는 내용과 얼마로 진행할 건지」).
+    // 조교팀 시급제의 「4대보험 기준 시급」과 같은 틀이다.
+    //  · **① 에 딸린 문단**으로 둔다 — 항을 하나 늘리면 ②~ 와 그 번호를 가리키는 말이 밀려, 값이 없는 계약서까지
+    //    손대게 된다. 값이 없으면 아래는 빈 문자열이라 계약서가 **예전과 한 글자도 다르지 않다**(테스트로 못박음).
+    //  · 금액은 ① 의 기준급여와 **같은 꼴**(월 급여 총액 + 직책수당)로 적는다 — 두 금액을 나란히 견줄 수 있게.
+    //    경업금지 보상금이 있으면 그 금액도 보상금을 포함한 것임을 적는다(① 의 기준급여가 그렇다).
+    //  · 전환(앞으로)과 **소급 적용**을 함께 적되, 소급은 「을이 원하면」이 아니라 「사유를 불문하고 소급하여 적용되는
+    //    경우」로 적는다 — 함께 서명하는 사업소득세(3.3%) 신청 확인서가 「지나간 기간은 소급 적용을 요청할 수 없음」이라
+    //    적고 부담 조항이 같은 말을 쓴다(한 사람이 서명한 두 문서의 말이 갈리지 않게). 을이 원해서 소급 적용되는 경우도
+    //    여기에 든다.
+    //  · 차액의 정산·반환은 적지 않는다 — 요청에 없던 의무이고, 임금 전액불(§43)에 걸려 다투어지기 쉬운 대목이라
+    //    넣을지는 회사가 정한다(lib/insured-wage.ts 의 주의).
+    //  · 세무구분·위탁 여부는 **계약의 값**이 진실이다(없는 옛 계약만 카드로 물러난다). 4대보험 계약·위탁계약·다른
+    //    부서의 계약에는 값이 남아 있어도 적지 않는다.
+    const insuredMonthly = insuredMonthlyApplies(e.department, {
+      payScheme: isIncentive ? "INCENTIVE" : "MONTHLY",
+      incomeType: ct.incomeType ?? e.incomeType,
+      isContractor: ct.isContractor ?? e.isContractor,
+    })
+      ? insuredMonthlyTotal(ct.insuredMonthlyWage, ct.positionAllow)
+      : 0;
+    const insuredMonthlyNote = insuredMonthly
+      ? `
+    <p class="sub" style="text-indent:0">위 기준급여는 "을"의 요청에 따라 사업소득세(3.3%)를 원천징수하는 것을 전제로 한 <b>3.3% 기준 월 지급 총액</b>이다. "을"의 요청에 따라 4대보험에 가입(전환)하는 경우 또는 사유를 불문하고 4대보험이 소급하여 적용되는 경우에는 위 금액이 아니라 아래의 <b>4대보험 기준 월 지급 총액</b>을 기준급여로 하여 진행한다.</p>
+    <table class="kv" style="margin-left:15px;width:calc(100% - 15px)"><tr><th>4대보험 기준 월 지급 총액</th><td><b>${wonUnit(
+      insuredMonthly
+    )}</b>${
+      nonCompetePaid > 0 ? ` <span class="muted">(위 경업금지 보상금 포함)</span>` : ""
+    } <span class="muted">— 4대보험이 적용되는 기간(소급하여 적용되는 기간을 포함한다)의 기준급여로 하며, 「최저임금법」에 따른 최저임금에 미달하는 때에는 최저임금을 적용한다.</span></td></tr></table>`
+      : "";
     wageClause = `<div class="clause"><h3>제 4조 (임금)</h3>
     <p class="sub">${head1}</p>
     <table class="kv">${cells.join("\n    ")}</table>
-    ${nonTaxNote}
+    ${nonTaxNote}${insuredMonthlyNote}
     ${items
       .map((t, i) => `<p class="sub">${CIRC[i + 1]} ${t}</p>`)
       .join("\n    ")}</div>`;
@@ -1930,6 +1976,16 @@ export function confirmBusinessIncomeHtml(args: {
   insuredHourlyWage?: number | null;
   /** 현재 시급(3.3% 기준) — 그 계약의 시급. 생략하면 직원 카드의 시급 */
   hourlyWage?: number | null;
+  /**
+   * 4대보험 기준 월 급여 총액 — **교수부의 3.3% 월급제·월급+인센티브 근로계약**에 정해 둔 값(v1.78.0). 있으면 계약서
+   * 제4조와 같은 두 금액(직책수당을 더한 월 지급 총액)을 함께 적는다. 없으면 그 문장을 통째로 뺀다. 교수부가 아니면
+   * 값이 넘어와도 적지 않는다(계약서와 같은 판정 — `insuredMonthlyApplies`).
+   */
+  insuredMonthlyWage?: number | null;
+  /** 현재 월 급여 총액(3.3% 기준) — 그 계약의 값. 생략하면 직원 카드의 값 */
+  monthlyWage?: number | null;
+  /** 직책수당 — 두 금액에 똑같이 더해 계약서의 기준급여와 같은 수로 적는다. 생략하면 직원 카드의 값 */
+  positionAllow?: number | null;
 }): string {
   const { employee: e, company: c } = args;
   const date = args.date ?? new Date();
@@ -1951,12 +2007,30 @@ export function confirmBusinessIncomeHtml(args: {
   })
     ? args.insuredHourlyWage ?? 0
     : 0;
+  // 두 월 지급 총액 — **교수부**의 3.3% 월급제·월급+인센티브 근로계약(v1.78.0). 계약서 제4조와 같은 판정·같은 금액
+  // (직책수당을 더한 기준급여 꼴)이고, 계약서와 **같은 경우**(가입·전환 또는 사유를 불문한 소급 적용)를 적는다.
+  // 서명이 끝난 옛 계약서에 그 문구가 없는 재직자는 이 확인서(계약 중 재확인)가 그 합의다.
+  // 시급제(조교팀)와는 급여형태가 갈라 한 문서에 둘 다 실리는 일은 없다.
+  const position = Math.max(args.positionAllow ?? e.positionAllow ?? 0, 0);
+  const insuredMonthly = insuredMonthlyApplies(e.department, {
+    payScheme: e.payScheme,
+    incomeType: e.incomeType,
+    isContractor: e.isContractor,
+  })
+    ? insuredMonthlyTotal(args.insuredMonthlyWage, position)
+    : 0;
   const wageLine =
     insured > 0
       ? ` 4대보험으로 진행(전환)하는 경우의 시급은 <b>4대보험 기준 시급 ${wonUnit(insured)}</b>으로 한다(현재 시급 ${wonUnit(
           args.hourlyWage ?? e.baseWage
         )}은 3.3% 기준 시급이다).`
-      : "";
+      : insuredMonthly > 0
+        ? ` 4대보험에 가입(전환)하는 경우 또는 사유를 불문하고 4대보험이 소급하여 적용되는 경우의 월 지급 총액은 <b>4대보험 기준 월 지급 총액 ${wonUnit(
+            insuredMonthly
+          )}</b>으로 한다(현재 월 지급 총액 ${wonUnit(
+            (args.monthlyWage ?? e.baseWage) + position
+          )}은 3.3% 기준 금액이다).`
+        : "";
   const GAP = "4대보험에 가입하는 경우와 가입하지 아니하는 경우의 차이(보험료 부담, 실업급여·산재보상·국민연금 가입기간 등)";
   // 전환은 '요청한 시점부터' 다 — 지나간 기간은 소급하지 않는다. 그 전의 「장래에 향하여 … 요청할 수 있음」은
   // '나중에 언제든 소급해서 적용받을 수도 있다' 로 읽힐 수 있었다(법률 용어로는 '소급 없이' 라는 뜻이지만 그렇게 읽히지 않는다).
@@ -2173,13 +2247,18 @@ export function newHirePackageGroups(args: {
   if (deptPolicy?.docPromotion) pledges.push(consentPromotionHtml(one));
   if (deptPolicy?.docHealth) pledges.push(pledgeHealthHtml(one));
   // 사업소득세(3.3%) 신청 확인서 — **3.3% 로 진행하는 근로계약자**에게만(위탁계약 강사는 받지 않는다 — v1.67.1).
-  // 조교팀의 3.3% 시급제 계약에 4대보험 기준 시급이 있으면 계약서와 같은 금액이 실린다.
+  // 조교팀의 3.3% 시급제 계약에 4대보험 기준 시급이 있으면, 교수부의 3.3% 월급제 계약에 4대보험 기준 월 지급 총액이
+  // 있으면 계약서와 같은 금액이 실린다.
   if (bizIncomeConfirmApplies(terms))
     pledges.push(
       confirmBusinessIncomeHtml({
         ...one,
         insuredHourlyWage: args.contract.insuredHourlyWage ?? null,
         hourlyWage: args.contract.baseWage,
+        // 교수부의 3.3% 월급제 계약 — 계약서 제4조와 같은 두 금액(그 계약의 월 급여 총액·직책수당)
+        insuredMonthlyWage: args.contract.insuredMonthlyWage ?? null,
+        monthlyWage: args.contract.baseWage,
+        positionAllow: args.contract.positionAllow,
       })
     );
 

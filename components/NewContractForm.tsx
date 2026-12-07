@@ -20,13 +20,17 @@ import { ratioFormSwitch } from "@/lib/ratio-employee";
 import NonCompeteField from "./NonCompeteField";
 import NonCompeteRatioField from "./NonCompeteRatioField";
 import InsuredWageField from "./InsuredWageField";
+import InsuredMonthlyField from "./InsuredMonthlyField";
 import HiddenAllowanceNotice from "./HiddenAllowanceNotice";
 import {
   defaultsToFreelance,
   insuredWageApplies,
   insuredWageError,
+  insuredMonthlyApplies,
+  insuredMonthlyError,
   mealAllowOnIncomeSwitch,
   INSURED_WAGE_REQUIRED_MESSAGE,
+  INSURED_MONTHLY_REQUIRED_MESSAGE,
 } from "@/lib/insured-wage";
 import { PROBATION_MONTHS, probationTimeline } from "@/lib/probation";
 import { renewalContractorDefault, contractorIncomeType } from "@/lib/service-contract";
@@ -66,7 +70,12 @@ interface EmpSnapshot {
    * 읽어 넘긴다. 3.3% 로 잇는 갱신 계약에는 그대로 이어 적고, 4대보험으로 바꾸는 계약에는 시급으로 권한다
    */
   insuredHourlyWage?: number | null;
-  /** 교수부면 보상금이, 조교팀이면 4대보험 기준 시급이 필수다 */
+  /**
+   * 4대보험 기준 월 급여 총액 — **지금 계약**의 값(교수부의 3.3% 월급제·인센티브 근로계약 — v1.78.0). 시급과 같은
+   * 규칙이다: 3.3% 로 잇는 갱신 계약에는 그대로 이어 적고, 4대보험으로 바꾸는 계약에는 월 급여 총액으로 권한다
+   */
+  insuredMonthlyWage?: number | null;
+  /** 교수부면 보상금이(3.3% 면 4대보험 기준 월 급여 총액도), 조교팀이면 4대보험 기준 시급이 필수다 */
   department?: string | null;
   /** 근로시간표(JSON) — 보상금 미리보기의 기본급 산정시간 환산용 */
   schedule?: string;
@@ -125,6 +134,8 @@ export default function NewContractForm({ emp }: { emp: EmpSnapshot }) {
       emp.nonCompeteRatio != null ? Math.round(emp.nonCompeteRatio * 10000) / 100 : ("" as number | ""),
     skipNonCompete: false,
     insuredHourlyWage: (emp.insuredHourlyWage ?? "") as number | "",
+    insuredMonthlyWage: (emp.insuredMonthlyWage ?? "") as number | "",
+    // 시급제(조교팀)·월급제(교수부) 가운데 이 계약에 해당하는 쪽을 '적지 않음' — 급여형태가 갈라 둘이 함께 걸리지 않는다
     skipInsuredWage: false,
     position: emp.position ?? "",
     duty: emp.duty ?? "",
@@ -184,6 +195,21 @@ export default function NewContractForm({ emp }: { emp: EmpSnapshot }) {
       ? emp.insuredHourlyWage ?? 0
       : 0;
 
+  // 4대보험 기준 월 급여 총액 — **교수부**의 3.3% 월급제·월급+인센티브 근로계약만이고, 대상이면 새 계약마다 필수다
+  // (v1.78.0 — 서버도 같은 함수로 다시 막는다). 계약서 제4조에 「4대보험에 가입(전환)하거나 소급하여 적용되는 경우에는
+  // 위 금액이 아니라 아래의 금액으로 진행한다」로 찍힌다.
+  const imApplies = insuredMonthlyApplies(emp.department, iwShape);
+  const imMissing = imApplies && !(Number(f.insuredMonthlyWage) > 0);
+  // 3.3% → 4대보험으로 바꾸는 계약 — 지금 계약서에 정해 둔 4대보험 기준 금액을 월 급여 총액으로 권한다(시급과 같은 규칙.
+  // 교수부의 월급제·인센티브 근로계약만 — 그 문구가 실제로 찍혀 있는 계약일 때만 「정해져 있다」고 말한다)
+  const convertMonthly =
+    insuredMonthlyApplies(emp.department, { payScheme: f.payScheme, incomeType: "FREELANCE", isContractor: contractorNow }) &&
+    f.incomeType === "EMPLOYEE" &&
+    emp.incomeType === "FREELANCE" &&
+    (emp.insuredMonthlyWage ?? 0) > 0
+      ? emp.insuredMonthlyWage ?? 0
+      : 0;
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setErr("");
@@ -202,6 +228,11 @@ export default function NewContractForm({ emp }: { emp: EmpSnapshot }) {
       if (iwErr) return setErr(iwErr);
     }
     if (iwMissing && !f.skipInsuredWage) return setErr(INSURED_WAGE_REQUIRED_MESSAGE);
+    if (imApplies) {
+      const imErr = insuredMonthlyError(f.insuredMonthlyWage === "" ? null : f.insuredMonthlyWage);
+      if (imErr) return setErr(imErr);
+    }
+    if (imMissing && !f.skipInsuredWage) return setErr(INSURED_MONTHLY_REQUIRED_MESSAGE);
     setSaving(true);
     const res = await fetch("/api/contracts", {
       method: "POST",
@@ -238,7 +269,9 @@ export default function NewContractForm({ emp }: { emp: EmpSnapshot }) {
         skipNonCompete: ncMissing ? !!f.skipNonCompete : false,
         // 대상이 아닌 계약(4대보험·월급제·위탁)이면 보내지 않는다 — 서버도 지운다
         insuredHourlyWage: iwApplies && f.insuredHourlyWage !== "" ? Number(f.insuredHourlyWage) : null,
-        skipInsuredWage: iwMissing ? !!f.skipInsuredWage : false,
+        // 교수부의 3.3% 월급제·인센티브 근로계약만 — 대상이 아니면 보내지 않는다(서버도 지운다)
+        insuredMonthlyWage: imApplies && f.insuredMonthlyWage !== "" ? Number(f.insuredMonthlyWage) : null,
+        skipInsuredWage: iwMissing || imMissing ? !!f.skipInsuredWage : false,
         position: f.position,
         duty: f.duty,
         note: f.note || null,
@@ -447,6 +480,25 @@ export default function NewContractForm({ emp }: { emp: EmpSnapshot }) {
             </button>
           </div>
         ))}
+      {convertMonthly > 0 &&
+        (Number(f.baseWage) === convertMonthly ? (
+          <p className="text-[11px] text-slate-500 break-keep">
+            지금 계약서의 <b>4대보험 기준 월 급여 총액 {convertMonthly.toLocaleString()}원</b>을 이 계약의 월 급여 총액으로
+            적었습니다.
+          </p>
+        ) : (
+          <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 break-keep">
+            지금 계약서에 <b>4대보험 기준 월 급여 총액 {convertMonthly.toLocaleString()}원</b>이 정해져 있습니다(제4조).
+            3.3% 에서 4대보험으로 바꾸는 계약이면 월 급여 총액을 이 금액으로 적으세요.{" "}
+            <button
+              type="button"
+              className="underline font-semibold text-brand-700"
+              onClick={() => set("baseWage", convertMonthly)}
+            >
+              월 급여 총액에 {convertMonthly.toLocaleString()}원 적용
+            </button>
+          </div>
+        ))}
       {f.payScheme === "RATIO" ? (
         <RatioContractField
           employee={f.ratioEmployee}
@@ -498,6 +550,16 @@ export default function NewContractForm({ emp }: { emp: EmpSnapshot }) {
           value={f.insuredHourlyWage}
           onChange={(v) => set("insuredHourlyWage", v)}
           baseWage={f.baseWage}
+          skip={f.skipInsuredWage}
+          onSkip={(v) => set("skipInsuredWage", v)}
+        />
+      )}
+      {imApplies && (
+        <InsuredMonthlyField
+          value={f.insuredMonthlyWage}
+          onChange={(v) => set("insuredMonthlyWage", v)}
+          baseWage={f.baseWage}
+          positionAllow={f.positionAllow}
           skip={f.skipInsuredWage}
           onSkip={(v) => set("skipInsuredWage", v)}
         />

@@ -362,6 +362,12 @@ model Contract {
   /// 조교팀은 새 계약마다 필수. 급여 산정에는 쓰지 않는다(4대보험으로 전환하면 새 계약의 baseWage 로 적는다).
   /// 직원 카드에는 거울을 두지 않는다 — 계약서·확인서 문구에만 쓰는 값이다. lib/insured-wage.ts
   insuredHourlyWage Int?
+  /// 4대보험 기준 월 급여 총액(원) — **교수부의 3.3%(사업소득) 월급제·월급+인센티브 근로계약 전용**(v1.78.0).
+  /// `baseWage`(월 급여 총액)의 짝이다. 계약서 제4조 ① 의 임금 항목 표 아래에 「위 기준급여는 3.3% 기준 월 지급 총액이다.
+  /// … 4대보험에 가입(전환)하는 경우 또는 사유를 불문하고 4대보험이 소급하여 적용되는 경우에는 위 금액이 아니라 아래의
+  /// 4대보험 기준 월 지급 총액을 기준급여로 하여 진행한다」와 함께 찍힌다(직책수당을 더한 기준급여 꼴로).
+  /// 교수부는 새 계약마다 필수. 급여 산정에는 쓰지 않고 직원 카드에 거울도 두지 않는다. lib/insured-wage.ts
+  insuredMonthlyWage Int?
 
   status  String  @default("ACTIVE") // ACTIVE | EXPIRED | TERMINATED | DRAFT
   pdfPath String?

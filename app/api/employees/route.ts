@@ -12,6 +12,9 @@ import {
   resolveInsuredWage,
   insuredWageApplies,
   INSURED_WAGE_REQUIRED_MESSAGE,
+  resolveInsuredMonthly,
+  insuredMonthlyApplies,
+  INSURED_MONTHLY_REQUIRED_MESSAGE,
 } from "@/lib/insured-wage";
 import {
   contractorIncomeType,
@@ -183,11 +186,25 @@ export async function POST(req: Request) {
       })
     : { value: null, error: null };
   if (iw.error) return NextResponse.json({ error: iw.error }, { status: 400 });
+  // 초기 계약의 4대보험 기준 월 급여 총액 — **교수부**의 3.3% 월급제·월급+인센티브 근로계약만이고, 대상이면 필수다
+  // (v1.78.0 — 신규 계약 작성과 같은 규칙). 급여형태가 갈라 위의 시급과 한 계약에 함께 걸리지 않는다.
+  const im = body.createContract
+    ? resolveInsuredMonthly({
+        department: data.department,
+        raw: body.insuredMonthlyWage ?? null,
+        fallback: null,
+        ...insuredShape,
+      })
+    : { value: null, error: null };
+  if (im.error) return NextResponse.json({ error: im.error }, { status: 400 });
   const iwMissing = !!body.createContract && insuredWageApplies(data.department, insuredShape) && !iw.value;
-  const skipInsuredWage = iwMissing && body.skipInsuredWage === true;
-  if (iwMissing && !skipInsuredWage)
+  const imMissing = !!body.createContract && insuredMonthlyApplies(data.department, insuredShape) && !im.value;
+  const skipInsuredWage = (iwMissing || imMissing) && body.skipInsuredWage === true;
+  if ((iwMissing || imMissing) && !skipInsuredWage)
     return NextResponse.json(
-      { error: INSURED_WAGE_REQUIRED_MESSAGE, code: "INSURED_WAGE_REQUIRED" },
+      iwMissing
+        ? { error: INSURED_WAGE_REQUIRED_MESSAGE, code: "INSURED_WAGE_REQUIRED" }
+        : { error: INSURED_MONTHLY_REQUIRED_MESSAGE, code: "INSURED_MONTHLY_REQUIRED" },
       { status: 400 }
     );
 
@@ -217,6 +234,7 @@ export async function POST(req: Request) {
           ratioPercent: emp.ratioPercent,
           nonCompeteRatio: ncr.value,
           insuredHourlyWage: iw.value,
+          insuredMonthlyWage: im.value,
           isContractor: ratio.isContractor,
           ratioEmployee: ratio.ratioEmployee,
           ratioWageCap: ratio.ratioWageCap,
@@ -245,7 +263,14 @@ export async function POST(req: Request) {
         (iw.value
           ? ` 초기 계약 3.3% 기준 시급 ${emp.baseWage.toLocaleString()}원 · 4대보험 기준 시급 ${iw.value.toLocaleString()}원.`
           : "") +
-        (skipInsuredWage ? ` 조교팀 3.3% 초기 계약이지만 4대보험 기준 시급 없이 작성했습니다(관리자 선택).` : "") +
+        (im.value
+          ? ` 초기 계약 3.3% 기준 월 급여 총액 ${emp.baseWage.toLocaleString()}원 · 4대보험 기준 월 급여 총액 ${im.value.toLocaleString()}원.`
+          : "") +
+        (skipInsuredWage
+          ? iwMissing
+            ? ` 조교팀 3.3% 초기 계약이지만 4대보험 기준 시급 없이 작성했습니다(관리자 선택).`
+            : ` 교수부 3.3% 초기 계약이지만 4대보험 기준 월 급여 총액 없이 작성했습니다(관리자 선택).`
+          : "") +
         (body.createContract &&
         serviceContractApplies({ payScheme: data.payScheme, isContractor: ratio.isContractor, ratioEmployee: ratio.ratioEmployee })
           ? ` 초기 계약 위탁용역업무계약(시급제 위탁).`
@@ -256,6 +281,7 @@ export async function POST(req: Request) {
         nonCompetePay: nc.value,
         nonCompeteRatio: ncr.value,
         ...(iw.value ? { insuredHourlyWage: iw.value } : {}),
+        ...(im.value ? { insuredMonthlyWage: im.value } : {}),
         ...(skipNonCompete ? { skipNonCompete: true } : {}),
         ...(skipInsuredWage ? { skipInsuredWage: true } : {}),
       },
