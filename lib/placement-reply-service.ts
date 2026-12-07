@@ -1,4 +1,5 @@
 import {dispatchConsultations} from './placement-consultations';
+import {samePlacementScores} from './placement-score-change';
 import {prisma} from './db';
 import {directoryApiKey} from './directory-api-auth';
 import {PLACEMENT_CHANNEL,placementAuthorAllowed,placementOwnerAction,placementReplyBlocks,placementReplyEvent,stableMessageId,validPlacementRequest} from './placement-reply';
@@ -95,8 +96,16 @@ async function sendPlacementRetest(thread:PlacementSlackThread,resultId:string,t
  const uploadedAt=JSON.parse(result.report).sourceScan?.uploadedAt;
  const scanned=uploadedAt&&Number.isFinite(Date.parse(uploadedAt))?new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(uploadedAt)):null;
  const original=await prisma.placementSlackResult.findUnique({where:{id:thread.id}});
- const originalScan=original?JSON.parse(original.report).sourceScan?.id:null;
- const currentScan=JSON.parse(result.report).sourceScan?.id;
+ const latest=await prisma.placementSlackResult.findFirst({where:{rootId:thread.id,state:'sent',id:{not:resultId}},orderBy:[{slackTs:{sort:'desc',nulls:'last'}},{createdAt:'desc'},{id:'desc'}]});
+ const baseline=latest??original,currentReport=JSON.parse(result.report),previousReport=baseline?JSON.parse(baseline.report):null;
+ // Also suppress metadata-only snapshots queued by older OMR/HR deployments.
+ if(samePlacementScores(previousReport,currentReport)){
+  const ts=baseline?.slackTs??thread.rootTs;
+  await prisma.placementSlackResult.updateMany({where:{id:resultId,state:{in:['pending','error']}},data:{state:'sent',slackTs:ts,error:null}});
+  return {delivered:true,imageIncluded:true,channel:thread.channel,ts,suppressed:true};
+ }
+ const originalScan=previousReport?.sourceScan?.id;
+ const currentScan=currentReport.sourceScan?.id;
  const correction=!!originalScan&&originalScan===currentScan;
  const caption=correction?'성적 정정 결과':'재시험 결과';
  const body=`${caption} · ${thread.studentName}${scanned?`\n답안지 업로드일: ${scanned}`:''}\n기존 성적표는 유지되며, ${correction?'정정된 성적을':'다시 응시한 결과를'} 추가합니다.\n${text}`;

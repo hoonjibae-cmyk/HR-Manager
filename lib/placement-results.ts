@@ -1,4 +1,6 @@
 import {prisma} from './db';
+import {samePlacementScores} from './placement-score-change';
+import {stableMessageId} from './placement-reply';
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 export function validResultSnapshot(input:any){
  const r=input?.report;
@@ -7,15 +9,25 @@ export function validResultSnapshot(input:any){
 export async function registerResultSnapshot(input:any){
  if(!validResultSnapshot(input))throw Error('invalid snapshot');
  const existing=await prisma.placementSlackResult.findUnique({where:{rootId_fingerprint:{rootId:input.rootId,fingerprint:input.fingerprint}}});
- if(existing)return existing;
+ // Freezing historical images must never turn an old score into a new notification.
+ if(existing&&input.alreadySent===true)return existing;
+ const latest=await prisma.placementSlackResult.findFirst({where:{rootId:input.rootId,state:'sent'},orderBy:[{slackTs:{sort:'desc',nulls:'last'}},{createdAt:'desc'},{id:'desc'}]});
+ if(latest&&samePlacementScores(JSON.parse(latest.report),input.report))return latest;
+ let fingerprint=input.fingerprint;
+ if(existing){
+  if(existing.state!=='sent'||!latest||latest.id===existing.id)return existing;
+  // A -> B -> A is a real correction too; keep the original A image immutable.
+  fingerprint=stableMessageId(`placement-score-return:${input.fingerprint}:${latest.id}`);
+  const retry=await prisma.placementSlackResult.findUnique({where:{rootId_fingerprint:{rootId:input.rootId,fingerprint}}});if(retry)return retry;
+ }
  const root=await prisma.placementSlackResult.findUnique({where:{id:input.rootId}});
- const data={id:root?input.fingerprint:input.rootId,rootId:input.rootId,fingerprint:input.fingerprint,report:JSON.stringify(input.report),schedule:input.schedule,state:!root&&input.alreadySent===true?'sent':'pending'};
+ const data={id:root?fingerprint:input.rootId,rootId:input.rootId,fingerprint,report:JSON.stringify(input.report),schedule:input.schedule,state:!root&&input.alreadySent===true?'sent':'pending'};
  try{return await prisma.placementSlackResult.create({data});}
  catch(error){
   if((error as any)?.code!=='P2002')throw error;
   // Concurrent registrations must never replace the first stored image.
-  const winner=await prisma.placementSlackResult.findUnique({where:{rootId_fingerprint:{rootId:input.rootId,fingerprint:input.fingerprint}}});
+  const winner=await prisma.placementSlackResult.findUnique({where:{rootId_fingerprint:{rootId:input.rootId,fingerprint}}});
   if(winner)return winner;
-  return prisma.placementSlackResult.create({data:{...data,id:input.fingerprint,state:'pending'}});
+  return prisma.placementSlackResult.create({data:{...data,id:fingerprint,state:'pending'}});
  }
 }
