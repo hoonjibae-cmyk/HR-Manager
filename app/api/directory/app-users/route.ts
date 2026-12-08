@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { appAccessMap } from "@/lib/app-access";
 import { directoryApiKey, directoryRequestAuthorized } from "@/lib/directory-api-auth";
 import { autoLinkEmployeeBySlack } from "@/lib/slack";
+import { activeDirectoryEmployees } from "@/lib/directory-employment";
 
 export const dynamic = "force-dynamic";
 
@@ -64,8 +65,7 @@ export async function GET(req: Request) {
   const departments = Object.keys(access);
   const loadRows = () => prisma.employee.findMany({
     where: {
-      active: true,
-      resignDate: null,
+      ...activeDirectoryEmployees(),
       department: { in: departments },
       ...(slackUserId ? { slackUserId } : {}),
     },
