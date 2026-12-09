@@ -275,7 +275,18 @@ export function parseLeaveText(text: string): {
   if (dates.length === 0) return null;
   const start = dates[0];
   const end = dates[1] ?? dates[0];
-  const reason = t.slice(lastIdx).replace(/[~\-]/g, " ").trim() || "개인사유";
+  // 날짜 뒤에 남은 이음표(~, -)는 지운다(`8/14 - 개인사유`). 다만 **시각 범위의 이음표는 남긴다**
+  // (`14시~18시` · `14:00-18:00` · `14~18시`) — 명령에는 반차 사용시간 칸이 없어 사유에 적는데, 이음표를
+  // 지우면 「14시 18시」 가 되어 운영진 일일 안내가 그 시간을 읽지 못한다(lib/half-day-time.ts).
+  // 남기는 것은 앞이 숫자·시·분·반이고 뒤가 숫자인 이음표뿐이다.
+  const reason =
+    t
+      .slice(lastIdx)
+      .replace(/[~\-]/g, (mark: string, at: number, whole: string) =>
+        /[\d시분반]\s*$/.test(whole.slice(0, at)) && /^\s*(?:(?:오전|오후)\s*)?\d/.test(whole.slice(at + 1)) ? mark : " "
+      )
+      .replace(/\s+/g, " ")
+      .trim() || "개인사유";
   return { start, end, half, leaveType, reason };
 }
 

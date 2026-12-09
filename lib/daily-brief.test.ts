@@ -169,6 +169,111 @@ describe("오늘 휴가", () => {
   });
 });
 
+// 반차는 '오늘 없다' 가 아니라 **'몇 시부터 몇 시까지 없다'** 다 — 종류만 적으면 그 사람이 지금 자리에
+// 있는지를 안내만 보고는 알 수 없다(2026-12 요청 — 「반차는 여기 알림에 시간도 표기되게」).
+describe("오늘 휴가 — 반차 사용시간", () => {
+  const half = (over: Partial<LeaveDay> = {}) =>
+    day({ name: "가상직원", days: 0.5, leaveType: "HALF", ...over });
+
+  it("신청서의 「반차일 경우 사용시간」 칸에 적은 시간을 함께 적는다", () => {
+    const s = leaveBriefText([half({ note: "병원 (사용시간 14시~18시)" })], TODAY)!;
+    expect(s).toContain("• 가상직원 (교수부) — 반차 · 14시~18시");
+    // 사유 자체는 채널에 올리지 않는다 — 꺼내는 것은 시간뿐이다
+    expect(s).not.toContain("병원");
+    expect(s).not.toContain("(사용시간");
+  });
+
+  it("사유에 적은 시각 범위도 읽는다 (칸이 없는 빠른 신청 명령 · 관리자 직접 반영)", () => {
+    expect(leaveBriefText([half({ note: "병원 18시~22시" })], TODAY)!).toContain("— 반차 · 18시~22시");
+    expect(
+      leaveBriefText([half({ status: "RECORDED", note: "반차 14:00~18:00" })], TODAY)!
+    ).toContain("— 반차 · 14:00~18:00");
+  });
+
+  it("**시간을 적지 않았으면 그 사실을 적는다** — 조용히 '반차' 만 나가면 빠진 것인지 알 수 없다", () => {
+    expect(leaveBriefText([half({ note: "병원" })], TODAY)!).toContain("— 반차 · 사용시간 미기재");
+    expect(leaveBriefText([half({ note: null })], TODAY)!).toContain("— 반차 · 사용시간 미기재");
+    // 관리자 직접 반영의 기본 메모에는 시간이 없다
+    expect(
+      leaveBriefText([half({ status: "RECORDED", note: "관리자 직접 반영 — 연차 사용" })], TODAY)!
+    ).toContain("— 반차 · 사용시간 미기재");
+  });
+
+  it("옛 오전반차·오후반차는 그 말을 적는다", () => {
+    expect(leaveBriefText([half({ leaveType: "HALF_AM", note: "병원" })], TODAY)!).toContain("— 반차 · 오전");
+    expect(leaveBriefText([half({ leaveType: "HALF_PM", note: "병원" })], TODAY)!).toContain("— 반차 · 오후");
+  });
+
+  it("**종일 휴가에는 시간을 붙이지 않는다** — 칸에 뭔가 적혀 있어도 하루 전체다", () => {
+    const s = leaveBriefText([day({ name: "가상직원", note: "여행 (사용시간 14시~18시)" })], TODAY)!;
+    expect(s).toContain("• 가상직원 (교수부) — 연차");
+    expect(s).not.toContain("14시~18시");
+    expect(s).not.toContain("미기재");
+  });
+
+  it("결재 대기 반차는 시간 뒤에 상태를 적는다", () => {
+    const s = leaveBriefText([half({ status: "PENDING", note: "은행 (사용시간 18시~22시)" })], TODAY)!;
+    expect(s).toContain("• 가상직원 (교수부) — 반차 · 18시~22시 · 승인 대기");
+  });
+
+  it("직원이 적은 글자가 슬랙 명령으로 읽히지 않게 한다 (<!channel> 로 채널 전체를 부르지 못한다)", () => {
+    const s = leaveBriefText([half({ note: "병원 (사용시간 <!channel> 14시 & 그 뒤)" })], TODAY)!;
+    expect(s).not.toContain("<!channel>");
+    expect(s).toContain("&lt;!channel&gt; 14시 &amp; 그 뒤");
+  });
+
+  // 달력 모듈이 만든 값을 **그대로** 먹여 두 모듈을 함께 묶는다 — 달력이 사유를 note 로 넘겨주지
+  // 않게 바뀌면 안내에서 시간이 조용히 사라진다(손으로 만든 LeaveDay 로는 잡히지 않는다).
+  it("신청서(사유에 붙은 사용시간) → 달력 → 안내까지 이어진다", () => {
+    const cal = buildLeaveCalendar({
+      requests: [
+        {
+          id: 21,
+          employeeId: 7,
+          name: "가상직원",
+          department: "교수부",
+          startDate: TODAY,
+          endDate: TODAY,
+          days: 0.5,
+          leaveType: "HALF",
+          status: "APPROVED",
+          reason: "병원 (사용시간 18시~22시)",
+        },
+        {
+          id: 22,
+          employeeId: 8,
+          name: "가상조교",
+          department: "조교팀",
+          startDate: TODAY,
+          endDate: TODAY,
+          days: 0.5,
+          leaveType: "HALF",
+          status: "PENDING",
+          reason: "개인사유",
+        },
+      ],
+      // 관리자 직접 반영 반차 — 메모에 적은 시간
+      txns: [
+        {
+          id: 31,
+          employeeId: 9,
+          name: "가상강사",
+          department: "교수부",
+          date: TODAY,
+          days: -0.5,
+          category: "STATUTORY",
+          note: "반차 14시~18시",
+          requestId: null,
+        },
+      ],
+    });
+    const s = leaveBriefText(cal, TODAY)!;
+    expect(s).toContain("• 가상직원 (교수부) — 반차 · 18시~22시");
+    expect(s).toContain("• 가상강사 (교수부) — 반차 · 14시~18시");
+    expect(s).toContain("• 가상조교 (조교팀) — 반차 · 사용시간 미기재 · 승인 대기");
+  });
+});
+
 describe("오늘 보강", () => {
   it("**없으면 null**", () => {
     expect(makeupBriefText([], TODAY, CAT)).toBeNull();

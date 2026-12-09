@@ -15,6 +15,7 @@ import { postMessage, approvalBlocks, preApprovalBlocks } from "./slack";
 import { ymd } from "./format";
 import { LEAVE_TYPE_LABEL, isHalfDayLeave, parseSchedule, isContractorContract } from "./constants";
 import { preApproverFor } from "./leave-approval";
+import { withHalfTimeNote } from "./half-day-time";
 import { withEmployeeLeaveLock } from "./leave-lock";
 import { recordHash } from "./vacation-hash";
 import { logActivity } from "./activity";
@@ -583,8 +584,9 @@ export async function submitLeaveRequest(
     };
   }
 
-  const reasonFull =
-    input.reason + (input.halfTimeNote ? ` (사용시간 ${input.halfTimeNote})` : "");
+  // 반차 사용시간은 사유 끝에 붙여 저장한다 — 붙이는 모양은 읽는 쪽(운영진 일일 안내)과 한 파일에 둔다
+  // (lib/half-day-time.ts. 여기서 따로 붙이면 모양이 갈려 안내가 조용히 못 읽는다)
+  const reasonFull = withHalfTimeNote(input.reason, input.halfTimeNote);
 
   // 부서에 중간결재자가 지정돼 있으면 운영진 승인 전에 그 사람의 확인을 먼저 거친다.
   // 본인 신청·퇴사자·슬랙 미연동 결재자는 preApproverFor 가 걸러 직행시킨다.

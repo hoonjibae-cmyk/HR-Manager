@@ -14,6 +14,7 @@
  */
 
 import { POOL_LABEL, LEAVE_DAY_STATUS_LABEL, type LeaveDay } from "./leave-calendar";
+import { halfDayTimeOf, HALF_TIME_MISSING } from "./half-day-time";
 
 /** 운영진 채널 — 설정 화면에서 바꿀 수 있다 */
 export const DEFAULT_DAILY_CHANNEL = "C0AP5EWJR71";
@@ -83,18 +84,33 @@ export function hhmm(d: Date): string {
 /* ─────────────────────────── 오늘 휴가 ─────────────────────────── */
 
 /**
+ * 직원이 적은 글자를 슬랙 본문에 실을 때 — `<` `>` `&` 가 슬랙 명령으로 읽히지 않게 한다.
+ * 그대로 실으면 사용시간 칸에 `<!channel>` 을 적은 것만으로 운영진 채널 전체가 불린다.
+ */
+const slackText = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/**
  * 그날 자리를 비우는 사람 한 줄.
  *
  * 종류(연차/반차/대휴/병가·경조/휴무)를 **그대로 적는다** — 운영진이 챙길 일이 갈린다.
  * 휴무는 연차가 아니지만(근무일을 옮긴 것) '오늘 자리에 없다' 는 같아서 함께 낸다.
+ *
+ * **반차는 사용시간을 함께 적는다**(2026-12 — v1.80.0. `halfDayTimeOf`, lib/half-day-time.ts). 반차는 '오늘 없다' 가
+ * 아니라 '몇 시부터 몇 시까지 없다' 라서, 종류만 적으면 그 사람이 지금 자리에 있는지를 안내만 보고는 알 수 없다.
+ * 시간은 신청서의 「반차일 경우 사용시간」 칸(사유 끝의 `(사용시간 …)`)에서 읽고, 없으면 사유·메모에 적힌 시각
+ * 범위를 본다. **어디에도 없으면 「사용시간 미기재」라고 적는다** — 조용히 '반차' 만 나가면 안 적은 것인지 못 읽은
+ * 것인지 알 수 없다. 사유 자체는 채널에 올리지 않는다(꺼내는 것은 시간뿐이다).
  */
 function leaveLine(d: LeaveDay): string {
   const who = d.department ? `${d.name} (${d.department})` : d.name;
-  const kind = d.days === 0.5 ? "반차" : POOL_LABEL[d.pool];
+  const half = d.days === 0.5;
+  const kind = half ? "반차" : POOL_LABEL[d.pool];
+  // 종일 휴가에는 붙이지 않는다 — 칸에 뭔가 적혀 있어도 하루 전체다
+  const time = half ? ` · ${slackText(halfDayTimeOf(d) ?? HALF_TIME_MISSING)}` : "";
   // `span.index` 는 **첫날이 1** 이다(lib/leave-calendar.ts — 달력 툴팁도 그대로 적는다).
   // 여기서 1 을 또 더해 이틀짜리 둘째 날이 「2일 중 3일째」 로 나간 적이 있다(2026-10).
   const span = d.span && d.span.total > 1 ? ` · ${d.span.total}일 중 ${d.span.index}일째` : "";
-  return `• ${who} — ${kind}${span}`;
+  return `• ${who} — ${kind}${time}${span}`;
 }
 
 /**
