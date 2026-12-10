@@ -41,6 +41,8 @@ const dedicatedAuth = new Set([
   "app/api/slack/notify/route.ts",
   // OMR service-key only; immutable Slack result snapshots.
   "app/api/slack/placement-results/route.ts",
+  // OMR-only service key plus a fresh HR employee role check before queuing comments.
+  "app/api/slack/placement-assigned/route.ts",
   // 직원 본인 문서 — 슬랙이 본인에게 준 15분짜리 서명 토큰 + 제출 주인 대조
   "app/api/vacation/doc/route.ts",
 ]);
