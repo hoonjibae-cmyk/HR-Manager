@@ -29,6 +29,9 @@ const nextConfig = {
       "/api/vacation/submissions/[id]/pdf": ["./node_modules/@sparticuz/chromium/bin/**"],
       // 연차 초과사용 동의 기록 PDF
       "/api/leave/requests/[id]/overdraft-consent": ["./node_modules/@sparticuz/chromium/bin/**"],
+      // 휴가 사용 확인서(연차·반차 사용 증빙) — 관리자 발급·다시 열기와 본인용 서명 링크. 둘 다 htmlToPdf 로 렌더한다
+      "/api/documents/leave-cert": ["./node_modules/@sparticuz/chromium/bin/**"],
+      "/api/documents/leave-cert/file": ["./node_modules/@sparticuz/chromium/bin/**"],
     },
     /**
      * **PDF 를 뽑지 않는데 크로미움을 지고 다니던 라우트에서 bin 을 뺀다.**

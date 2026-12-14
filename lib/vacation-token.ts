@@ -8,27 +8,37 @@ import { createHmac, timingSafeEqual } from "crypto";
 
 export const DOC_TOKEN_TTL_SEC = 15 * 60;
 
+/**
+ * 토큰의 용도 — **서명에 함께 넣는다**. 방학 신청 문서(`vacdoc`, 기본값)와 휴가 사용 확인서(`leavecert`)가 같은
+ * 기계를 쓰는데 둘 다 '번호 + 슬랙 사용자' 를 서명하므로, 용도를 가르지 않으면 한쪽 링크의 토큰이 **같은 번호의
+ * 다른 문서**를 여는 데 쓰일 수 있다(번호는 표마다 따로 센다). 기본값은 예전 그대로라 이미 나간 링크가 열린다.
+ */
+export type DocTokenScope = "vacdoc" | "leavecert";
+export const LEAVE_CERT_TOKEN_SCOPE: DocTokenScope = "leavecert";
+
 const b64 = (s: string) => Buffer.from(s).toString("base64url");
 
 export function signDocToken(
   claims: { sid: number; u: string },
   secret: string,
-  now = Date.now()
+  now = Date.now(),
+  scope: DocTokenScope = "vacdoc"
 ): string {
   const body = b64(JSON.stringify({ ...claims, exp: Math.floor(now / 1000) + DOC_TOKEN_TTL_SEC }));
-  const sig = createHmac("sha256", secret).update(`vacdoc.${body}`).digest("base64url");
+  const sig = createHmac("sha256", secret).update(`${scope}.${body}`).digest("base64url");
   return `${body}.${sig}`;
 }
 
 export function verifyDocToken(
   token: string | null | undefined,
   secret: string,
-  now = Date.now()
+  now = Date.now(),
+  scope: DocTokenScope = "vacdoc"
 ): { sid: number; u: string } | null {
   if (!token || !secret) return null;
   const [body, sig] = token.split(".");
   if (!body || !sig) return null;
-  const expect = createHmac("sha256", secret).update(`vacdoc.${body}`).digest("base64url");
+  const expect = createHmac("sha256", secret).update(`${scope}.${body}`).digest("base64url");
   const a = Buffer.from(sig);
   const b = Buffer.from(expect);
   if (a.length !== b.length || !timingSafeEqual(a, b)) return null;

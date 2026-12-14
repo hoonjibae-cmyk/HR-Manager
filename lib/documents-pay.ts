@@ -7,6 +7,7 @@ import { carryoverNotice, type CarryoverInfo } from "./leave-payout";
 import { ratioPctLabel } from "./non-compete";
 import { recordSplit, type BizPayer } from "./ratio-employee";
 import {splitNonCompeteStatement,NON_COMPETE_STATEMENT_NAME,type NonCompeteHistory} from './non-compete-statement';
+import { certDateLabel, daysLabel, type LeaveCertSnapshot } from "./leave-certificate";
 import {
   readUnpaidLeaveMeta,
   unpaidSpansLabelKo,
@@ -1008,6 +1009,67 @@ export function certReleaseHtml(args: {
       <div style="font-weight:800;font-size:16pt;letter-spacing:0.02em">${esc(c.name)}</div>
       <div style="margin-top:6px">대표이사 ${esc(c.ceo)} ${c.stamp ? stampImg(c) : '<span class="seal">(직인)</span>'}</div>
       <div class="small" style="margin-top:3px">${esc(c.address)} · ${esc(c.phone)}</div>
+    </div>
+  </div>`;
+}
+
+/* ============================ 휴가 사용 확인서 ============================ */
+/**
+ * 연차·반차 등 **휴가를 사용했다는 회사의 확인서**(보험사 제출 등 — 2026-12 요청).
+ *
+ * 무엇을 싣는지는 `lib/leave-certificate.ts` 가 정하고 여기는 **발급 기록(스냅샷)을 그대로 그린다** —
+ * 관리자 화면에서 뽑은 것과 본인이 슬랙 링크로 다시 받는 것이 같은 문서여야 하기 때문이다.
+ *
+ *  · 회사가 날인하는 서류라 **법인 인감이 등록돼 있으면 저절로 찍힌다**(재직증명서와 같은 자리 — `.doc-foot` 의
+ *    대표이사 줄. 없으면 `(직인)` 글자).
+ *  · **제출처는 적었을 때만 줄이 생긴다.** 빈 칸을 남기면 받은 쪽이 채워 넣을 수 있는 서류가 된다.
+ *  · **사유를 싣지 않는다** — 회사가 확인할 수 있는 것은 휴가를 사용했다는 사실뿐이다(열 이름에도 없다. 테스트).
+ *  · 재직상태는 **발급일 기준**이다(퇴사 예정일이 잡혀 있어도 그날 전에는 재직 중이다).
+ */
+export function certLeaveUseHtml(args: { snapshot: LeaveCertSnapshot; company: DocCompany }): string {
+  const { snapshot: s, company: c } = args;
+  const e = s.employee;
+  const day = (d: string | null) => (d ? ymd(d) : "") || "-";
+  const resigned = !!e.resignDate && e.resignDate <= s.issueDate;
+  // 줄이 많으면 칸의 위아래 여백을 줄여 **한 장에 담는다** — 인감이 찍히는 서명란이 사용 내역과 다른 장으로 떨어지면
+  // 내역 쪽 장에는 회사의 날인이 없는 서류가 된다(몇 줄까지 담는지는 LEAVE_CERT_MAX_ROWS — 실측으로 정했다).
+  const pad = s.rows.length > 8 ? "padding:3.5px 9px;" : "";
+  // 날짜·구분·일수는 줄을 바꾸지 않는다(칸이 모자라면 비고 칸이 양보한다) — 날짜가 두 줄로 꺾이면 기간으로 안 읽힌다
+  const rows = s.rows
+    .map(
+      (r) =>
+        `<tr><td style="${pad}white-space:nowrap">${esc(certDateLabel(r.from, r.to))}</td>` +
+        `<td style="${pad}text-align:center;white-space:nowrap">${esc(r.kindLabel)}</td>` +
+        `<td style="${pad}text-align:center;white-space:nowrap">${esc(daysLabel(r.days))}</td>` +
+        `<td style="${pad}">${r.time ? `사용시간 ${esc(r.time)}` : ""}</td></tr>`
+    )
+    .join("");
+  return `${head(c, `<div class="small">발급번호: ${esc(s.serial)}</div>`)}
+  <div class="doc-title" style="letter-spacing:0.16em;padding-right:0.16em">${esc(s.title)}</div>
+  <table class="kv" style="margin-top:20px">
+    <tr><th>성명</th><td>${esc(e.name)}</td><th>생년월일</th><td>${esc(e.birth ?? "-")}</td></tr>
+    <tr><th>소속</th><td>${esc(e.department ?? "-")}</td><th>직책</th><td>${esc(e.position ?? "-")}</td></tr>
+    <tr><th>입사일자</th><td>${day(e.hireDate)}</td><th>재직상태</th><td>${resigned ? `퇴직(${day(e.resignDate)})` : "재직중"}</td></tr>
+  </table>
+  <table class="pay" style="margin-top:12px">
+    <colgroup><col style="width:40%"/><col style="width:12%"/><col style="width:12%"/><col style="width:36%"/></colgroup>
+    <thead><tr><th>사용 일자</th><th>구분</th><th>사용 일수</th><th>비고</th></tr></thead>
+    <tbody>${rows}
+      <tr class="total"><td style="text-align:center">합계</td><td colspan="3">${esc(s.totalsLabel)}</td></tr>
+    </tbody>
+  </table>
+  ${s.hasHalf ? `<p class="small" style="margin:5px 0 0">※ 반차는 연차유급휴가 0.5일로 차감됩니다.</p>` : ""}
+  <table class="kv" style="margin-top:12px">
+    ${s.submitTo ? `<tr><th>제출처</th><td>${esc(s.submitTo)}</td></tr>` : ""}
+    <tr><th>용도</th><td>${esc(s.purpose)}</td></tr>
+  </table>
+  <p style="text-align:center;margin:30px 0;font-size:12pt">${esc(s.statement)}</p>
+  <div class="doc-foot" style="align-items:center;text-align:center">
+    <div class="date-center">${ymdKo(s.issueDate)}</div>
+    <div style="margin-top:18px;font-size:13pt">
+      <div style="font-weight:800;font-size:16pt;letter-spacing:0.02em">${esc(c.name)}</div>
+      <div style="margin-top:6px">대표이사 ${esc(c.ceo)} ${c.stamp ? stampImg(c) : '<span class="seal">(직인)</span>'}</div>
+      <div class="small" style="margin-top:3px">${esc(c.address)}${c.phone ? ` · ${esc(c.phone)}` : ""}</div>
     </div>
   </div>`;
 }

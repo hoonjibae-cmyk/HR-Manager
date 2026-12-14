@@ -25,6 +25,8 @@ const dedicatedAuth = new Set([
   // Durable placement reply queue: exact CRON_SECRET Bearer comparison, no cookie auth.
   "app/api/cron/placement-replies/route.ts",
   "app/api/directory/app-users/route.ts",
+  // 휴가 사용 확인서 — 직원 본인이 슬랙 DM 버튼으로 받은 15분짜리 서명 링크(용도를 가른 토큰 + 발급 기록의 주인 재대조)
+  "app/api/documents/leave-cert/file/route.ts",
   // 휴일 표 — 학생 카드가 x-api-key 로 받아 간다 (명부 창구와 같은 열쇠)
   "app/api/directory/holidays/route.ts",
   "app/api/directory/teachers/route.ts",

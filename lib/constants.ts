@@ -195,6 +195,8 @@ export const DOCUMENT_TYPE_LABEL: Record<string, string> = {
   CONFIRM_BIZ_INCOME: "3.3% 신청 확인서",
   CONFIRM_BIZ_INCOME_RE: "3.3% 확인서(재확인)",
   CONFIRM_BIZ_INCOME_END: "3.3% 확인서(계약 종료)",
+  // 연차·반차 사용 증빙(보험사 제출 등) — lib/leave-certificate.ts 의 LEAVE_CERT_DOC_TYPE 과 같은 값
+  CERT_LEAVE_USE: "휴가 사용 확인서",
 };
 
 /** 급여 기록 상태 — 발송(SENT) 시 자동 잠금(재계산·공제수정 불가) */

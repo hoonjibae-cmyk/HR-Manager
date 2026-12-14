@@ -98,6 +98,7 @@ import {
   nextPeriodShortNote,
 } from "@/lib/leave-overdraft";
 import { handleVacationAction, handleVacationSubmission } from "@/lib/vacation-slack-handlers";
+import { handleLeaveCertAction } from "@/lib/leave-certificate-slack";
 
 export const dynamic = "force-dynamic";
 
@@ -785,6 +786,10 @@ export async function POST(req: Request) {
   /* ---------- 방학 근무·연차 버튼 — 아래의 '모르는 버튼 = 연차 신청 id' 분기보다 앞이어야 한다 ---------- */
   const vacAction = await handleVacationAction(payload, publicOrigin(req));
   if (vacAction) return vacAction;
+
+  /* ---------- 휴가 사용 확인서 — 본인 DM 의 '확인서 받기' (아래의 '모르는 버튼' 분기보다 앞이어야 한다) ---------- */
+  const certAction = handleLeaveCertAction(payload, publicOrigin(req));
+  if (certAction) return certAction;
 
   /* ---------- '휴가신청서 작성' 버튼 (채널 · 앱 홈) ---------- */
   if (action.action_id === "open_leave_modal") {

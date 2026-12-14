@@ -8,7 +8,7 @@ import { personnelFormContract,personnelContractSelect } from '@/lib/personnel-f
 
 export const dynamic = "force-dynamic";
 
-export default async function DocumentsPage({searchParams}:{searchParams:{employeeId?:string}}) {
+export default async function DocumentsPage({searchParams}:{searchParams:{employeeId?:string;doc?:string}}) {
   const today=kstTodayYmd();
   const [employees, docs] = await Promise.all([
     prisma.employee.findMany({orderBy:[{active:'desc'},{empNo:'asc'}],select:{id:true,name:true,department:true,position:true,active:true,hireDate:true,resignDate:true,incomeType:true,payScheme:true,isContractor:true,ratioEmployee:true,contracts:{where:{status:{not:'DRAFT'}},select:{...personnelContractSelect,incomeType:true}}}}),
@@ -23,13 +23,14 @@ export default async function DocumentsPage({searchParams}:{searchParams:{employ
     <div>
       <PageHeader
         title="문서 발급"
-        desc="사직서·계약해지 요청서·휴직신청서·복직신청서 양식을 출력하고 각종 증명서를 PDF로 발급합니다."
+        desc="사직서·계약해지 요청서·휴직신청서·복직신청서 양식을 출력하고 각종 증명서와 휴가 사용 확인서를 PDF로 발급합니다."
       />
 
       <div className="mb-6">
         <DocHub
           today={today}
           initialEmployeeId={searchParams.employeeId}
+          initialDoc={searchParams.doc}
           employees={employees.map((e) => {
             // 퇴사(예정)일 무렵의 계약(퇴직자는 마지막 계약, 퇴사 예정자는 지금 계약) — 계약 종료 시 확인서의 판정 기준.
             // 서버(genBizIncomeConfirm)·직원 상세와 같은 기준일이다(bizIncomeFinalAsOf).

@@ -114,8 +114,12 @@ export default async function EmployeeLeavePage({
             : `근속 ${summary.serviceLabel}`
         }`}
         action={
-          <div className="flex items-center gap-2">
-            <Link href={`/employees/${emp.id}`} className="btn-outline">
+          <div className="flex items-center gap-2 flex-wrap justify-end">
+            {/* 연차·반차 사용 증빙(보험사 제출 등) — 문서 발급 화면의 폼을 이 직원으로 펴서 연다 */}
+            <Link href={`/documents?employeeId=${emp.id}&doc=leave-cert`} className="btn-outline whitespace-nowrap">
+              사용 확인서 발급
+            </Link>
+            <Link href={`/employees/${emp.id}`} className="btn-outline whitespace-nowrap">
               직원 정보
             </Link>
             <Link href="/leave" className="btn-ghost">

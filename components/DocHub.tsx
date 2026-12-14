@@ -3,6 +3,7 @@
 import { useState } from "react";
 import DocButton from "@/components/DocButton";
 import PersonnelForms from './PersonnelForms';
+import LeaveCertForm from "./LeaveCertForm";
 import { isFormerEmployee,terminationCertificateType,certificateBlockReason } from '@/lib/personnel-forms';
 
 interface Emp {
@@ -20,8 +21,10 @@ interface Emp {
   bizFinal?: boolean;
 }
 
-export default function DocHub({ employees,today,initialEmployeeId='' }: { employees: Emp[];today:string;initialEmployeeId?:string }) {
+export default function DocHub({ employees,today,initialEmployeeId='',initialDoc='' }: { employees: Emp[];today:string;initialEmployeeId?:string;initialDoc?:string }) {
   const [empId, setEmpId] = useState<string>(employees.some(e=>String(e.id)===initialEmployeeId)?initialEmployeeId:'');
+  // 휴가 사용 확인서 폼 — 카드의 버튼으로 펴고 접는다. 직원별 연차 내역에서 넘어오면(`?doc=leave-cert`) 펴진 채로 연다
+  const [certOpen, setCertOpen] = useState(initialDoc === 'leave-cert');
   const [scope,setScope]=useState('all');
   const selected = employees.find((e) => String(e.id) === empId);
   const former=selected?isFormerEmployee(selected,today):false;
@@ -83,6 +86,12 @@ export default function DocHub({ employees,today,initialEmployeeId='' }: { emplo
               />
             </DocCard>
           )}
+          {/* 휴가 사용 확인서(연차·반차 사용 증빙) — 고를 것이 많아 카드가 아니라 아래에 폼을 편다. 퇴직자에게도 낸다(보험 청구는 뒤늦게 온다) */}
+          <DocCard title="휴가 사용 확인서" desc="연차·반차 사용 증빙 (보험사 제출 등) — 제출처 기재 · 법인 인감 · 본인 슬랙 전달">
+            <button type="button" className="btn-outline w-full" aria-expanded={certOpen} onClick={() => setCertOpen((o) => !o)}>
+              {certOpen ? "닫기" : "작성"}
+            </button>
+          </DocCard>
           <DocCard title="계약서 (개별)" desc="직원 상세 → 계약 이력에서 발급">
             <a href={`/employees/${selected.id}`} className="btn-ghost w-full">직원 상세로 →</a>
           </DocCard>
@@ -90,6 +99,7 @@ export default function DocHub({ employees,today,initialEmployeeId='' }: { emplo
       ) : (
         <p className="text-sm text-slate-400 py-6 text-center">직원을 선택하면 해당 직원의 증명서와 계약서 발급 메뉴가 표시됩니다.</p>
       )}
+      {selected && certOpen && <LeaveCertForm key={`leave-cert-${selected.id}`} employeeId={selected.id} employeeName={selected.name} />}
     </div>
   );
 }
