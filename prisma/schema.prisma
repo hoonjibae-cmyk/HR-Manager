@@ -282,6 +282,7 @@ model Employee {
   incentiveStudents IncentiveStudent[]
   studentCardIncentiveReviews StudentCardIncentiveReview[]
   studentCardRevenueReviews StudentCardRevenueReview[]
+  studentHeadcounts StudentHeadcount[]
   leaveGrants       LeaveGrant[]
   leaveTxns         LeaveTransaction[]
   leaveReqs         LeaveRequest[]
@@ -332,9 +333,13 @@ model Contract {
   /// 인원 기준 인센티브의 산정 대상 — null/"OWN"=담당 원생(강사),
   /// "ACADEMY"=학원 전체 재원생(교수부장). 별지 「인센티브 산정 계약서」 제1·3조 문구가 갈린다.
   incScope          String?
-  /// 재원생 수 산정 방식 (incScope=ACADEMY 일 때) — "SNAPSHOT15"=매월 15일 재원생 기준,
-  /// null/"WEIGHTED"=가중인원(수업 회차 비례). 라벨은 lib/constants.ts.
+  /// 인원 산정 방식 — "SNAPSHOT15"=매월 15일 현재 인원(학생카드에서 받아 온다 — lib/student-headcount.ts),
+  /// null/"WEIGHTED"=가중인원(수업 회차 비례, 명단). 담당 원생(OWN)·학원 전체(ACADEMY) 모두 고를 수 있다.
+  /// 라벨은 lib/constants.ts.
   incCountMethod    String?
+  /// 구간표 — [{from: 인원 이상, amount: 그 구간의 월 인센티브액}] (lib/incentive-tiers.ts).
+  /// 있으면 `(인원 − 기준) × 기준금액` 대신 그 인원이 드는 구간의 금액으로 산정한다. 카드에는 거울이 없다.
+  incTiers          Json?
   ratioPercent      Float?
   ratioMinGuarantee Int? // 위탁 최저보장액(월) — 비율제 근로계약이면 근로기준법 §47 보장급
   /// 위탁계약(프리랜서) — 주휴·연차·퇴직금·4대보험 등 근로기준법 항목을 일절 적용하지 않는다.
@@ -903,6 +908,36 @@ model StudentCardIncentiveReview {
   units Float
   kind String @default("HEADCOUNT")
   @@unique([employeeId, year, month])
+}
+
+/// 학생카드에서 받아 온 **매월 15일자 학생 수** (lib/student-headcount.ts).
+/// 인원 산정 방식이 "매월 15일 현재 인원"(Contract.incCountMethod=SNAPSHOT15)인 인센티브 계약의 산정 기준이다.
+/// 세는 규칙은 학생카드가 정하고 HR 은 받은 숫자를 그대로 쓴다 — 무엇을 셌는지(basis)를 함께 저장한다.
+model StudentHeadcount {
+  id          Int       @id @default(autoincrement())
+  year        Int
+  month       Int
+  /// "ACADEMY"(학원 전체 — 한 줄) | "T:<직원 id>"(그 직원의 담당 원생)
+  key         String
+  employeeId  Int?
+  employee    Employee? @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  /// 학생카드에 물은 선생님 이름(받은 때의 성명 — 학원 전체는 빈 값)
+  teacher     String    @default("")
+  /// 기준일 YYYY-MM-15
+  asOf        String
+  count       Int
+  /// 학생카드에 그 이름의 담임이 있었는가 — 없었다면 0명이 '이름이 안 맞는다' 일 수 있다
+  found       Boolean   @default(true)
+  /// 무엇을 셌는지(학생카드가 적어 보낸 문구)
+  basis       String    @default("")
+  sourceHash  String    @default("")
+  /// 담당 원생 명단(이름·반) — 누구를 셌는지 확인하는 근거. 학원 전체는 싣지 않는다
+  students    Json?
+  generatedAt String    @default("")
+  fetchedAt   DateTime  @default(now())
+  fetchedBy   String    @default("")
+
+  @@unique([year, month, key])
 }
 
 /// 경영지원의 건별 매출 검토. 확정 전에는 급여 산정에 반영하지 않는다.

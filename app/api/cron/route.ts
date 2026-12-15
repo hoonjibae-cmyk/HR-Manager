@@ -7,6 +7,7 @@ import { syncDayOffs } from "@/lib/dayoff-service";
 import { runDailyBriefs } from "@/lib/daily-brief-service";
 import { refreshStaleEmployeeCards } from "@/lib/contracts";
 import { logActivity } from "@/lib/activity";
+import { runHeadcountSync } from "@/lib/student-headcount-service";
 
 export const dynamic = "force-dynamic";
 // Vercel Pro: 함수 최대 실행시간 300초 (인원이 많아도 한 번에 발송 가능)
@@ -112,7 +113,14 @@ async function handle(req: Request) {
     })().catch((e) => ({ error: String(e?.message ?? e) }));
   }
 
-  return NextResponse.json({ ...result, makeupReminders, holidaySync, hrNotices, dayOffSync, dailyBriefs, cardRefresh });
+  // 학생카드 15일자 인원 — 15일이 지난 달에 아직 못 받은 대상이 있을 때만 부른다(다 받은 뒤에는 조회 한 번).
+  // 인원 산정 방식이 "매월 15일 현재 인원" 인 인센티브 계약의 학생 수다(lib/student-headcount.ts).
+  let headcountSync: any = null;
+  if (!dryRun) {
+    headcountSync = await runHeadcountSync(new Date()).catch((e) => ({ error: String(e?.message ?? e) }));
+  }
+
+  return NextResponse.json({ ...result, makeupReminders, holidaySync, hrNotices, dayOffSync, dailyBriefs, cardRefresh, headcountSync });
 }
 
 export async function GET(req: Request) {

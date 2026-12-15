@@ -2,6 +2,7 @@
 // 엑셀의 실제 계약서/서약서/동의서/명세서 법적 문구를 원문 그대로 재현.
 
 import { won, wonUnit, ymd, ymdKo, maskRRN } from "./format";
+import { normalizeTiers, tierRangeLabel } from "./incentive-tiers";
 import { DAY_KO, PAY_SCHEME_LABEL, parseSchedule, isContractorContract, type ScheduleDay } from "./constants";
 import { computeWeeklyHours, inclusiveWageBreakdown, WEEKS_PER_MONTH } from "./payroll";
 import type { DocGroup, PdfOptions } from "./pdf";
@@ -123,6 +124,8 @@ export interface DocContract {
   incScope?: string | null;
   /** 재원생 수 산정 방식 (ACADEMY) — "SNAPSHOT15"=매월 15일 기준, null/"WEIGHTED"=가중인원 */
   incCountMethod?: string | null;
+  /** 구간표(lib/incentive-tiers.ts) — 있으면 별지 제3조가 구간표로 바뀐다 */
+  incTiers?: unknown;
   /** 위탁계약(프리랜서) — 개인사업자 지위 확인서가 함께 나간다 */
   isContractor?: boolean | null;
   /**
@@ -1213,6 +1216,30 @@ export function incentiveContractHtml(args: {
   // 않고, 교수부장용을 따로 짠다(2026-09). 재원생 산정 방식(매월 15일 스냅숏 ↔ 가중인원)은
   // 계약의 incCountMethod 로 관리자가 고른다.
   const academy = ct.incScope === "ACADEMY";
+  // 구간표(lib/incentive-tiers.ts) — 있으면 「기준 인원수·기준 금액」 표 대신 구간표를 싣고 ①의 문장이 바뀐다.
+  // 강사(담당 원생)가 매월 15일 현재 인원으로 세는 계약이면 그 기준을 한 항으로 적는다(교수부장은 원래 적는다).
+  // **구간표가 없고 15일 기준도 아닌 강사 계약은 아래 원문 그대로다**(한 글자도 달라지지 않는다).
+  const tiers = normalizeTiers(ct.incTiers);
+  const snapshotOwn = !academy && ct.incCountMethod === "SNAPSHOT15";
+  // 구간표는 줄 수에 따라 **1~3단**으로 싣는다(왼쪽 단을 위에서 아래로 다 채운 뒤 다음 단) — 한 줄에 한 구간씩
+  // 세우면 별지가 한 장을 넘겨 서명란만 다음 장으로 밀린다(실측: 한 단이면 강사용 8줄·교수부장용 6줄에서 넘겼다).
+  // 3구간까지 1단, 6구간까지 2단, 그 위로 3단. 실측: 15구간(상한)까지 한 장 — 교수부장 계약에 매출 배분 조항까지
+  // 있는 조합만 9구간까지다(조항이 가장 많다. 표가 3줄을 넘으면 두 장이 된다).
+  const tierTable = (() => {
+    if (!tiers) return "";
+    const cols = tiers.length <= 3 ? 1 : tiers.length <= 6 ? 2 : 3;
+    const rows = Math.ceil(tiers.length / cols);
+    const head = `<th>${academy ? "전체 재원생 수" : "담당 원생 수"}</th><th>월 인센티브액</th>`;
+    const cell = (i: number) =>
+      tiers[i] ? `<td>${esc(tierRangeLabel(tiers, i))}</td><td>${won(tiers[i].amount)}원</td>` : `<td></td><td></td>`;
+    return `<table class="grid tiers${cols === 3 ? " wide" : ""}"><tr>${head.repeat(cols)}</tr>${Array.from(
+      { length: rows },
+      (_, r) => `<tr>${Array.from({ length: cols }, (_, c) => cell(r + c * rows)).join("")}</tr>`
+    ).join("")}</table>`;
+  })();
+  const changeClause = tiers
+    ? `상기 구간 및 금액은 "갑"과 "을"의 합의에 따라 변경될 수 있으며, 변경 시 본 계약서를 갱신 작성하기로 한다.`
+    : `상기 인센티브 측정 단가는 "갑"과 "을"의 합의에 따라 변경될 수 있으며, 인센티브 변경 시 본 계약서를 갱신 작성하기로 한다.`;
   const kvTable = `<table class="kv"><tr><th>기준 인원수</th><td>${threshold != null ? `${threshold}명` : blank(8)}</td><th>기준 금액</th><td>${perStudent != null ? `${won(perStudent)}원` : blank(10)}</td></tr></table>`;
 
   const art1 = academy
@@ -1236,10 +1263,16 @@ export function incentiveContractHtml(args: {
         : `재원생 수는 해당 월 실제 수업 회차에 비례한 <b>가중 인원</b>으로 산정한다.`;
     // 번호는 CIRC 로 이어 붙인다 — 매출 조항 유무로 뒤 번호가 저절로 밀리게
     const subs: Array<{ text: string; after?: string }> = [
-      {
-        text: `"갑" 학원의 <b>전체 재원생 수</b>가 "갑"과 "을"의 협의에 따라 정한 기준 인원수를 초과한 경우 초과 재원생 수 1인당 기준금액을 곱한 금액에서 퇴직금 귀속분을 제외한 나머지 금액을 인센티브로 지급한다. 산정 대상은 "을"이 담당한 원생에 한정하지 아니하고 <b>학원 전체 재원생</b>으로 한다.`,
-        after: kvTable + example,
-      },
+      tiers
+        ? {
+            // 구간표 계약 — 초과 인원 × 기준금액이 아니라 그 인원이 드는 구간의 금액을 지급한다
+            text: `"갑" 학원의 <b>전체 재원생 수</b>가 아래 구간표의 구간에 해당하는 경우 그 구간의 금액에서 퇴직금 귀속분을 제외한 나머지 금액을 인센티브로 지급하며, 가장 낮은 구간에 미치지 못하는 달에는 인센티브를 지급하지 아니한다. 산정 대상은 "을"이 담당한 원생에 한정하지 아니하고 <b>학원 전체 재원생</b>으로 한다.`,
+            after: tierTable,
+          }
+        : {
+            text: `"갑" 학원의 <b>전체 재원생 수</b>가 "갑"과 "을"의 협의에 따라 정한 기준 인원수를 초과한 경우 초과 재원생 수 1인당 기준금액을 곱한 금액에서 퇴직금 귀속분을 제외한 나머지 금액을 인센티브로 지급한다. 산정 대상은 "을"이 담당한 원생에 한정하지 아니하고 <b>학원 전체 재원생</b>으로 한다.`,
+            after: kvTable + example,
+          },
       { text: countRule },
       {
         text: `재원생 수 산정 시 해당 월 <b>주 2회</b> 수업을 수강하는 원생은 <b>1명</b>, <b>주 1회</b> 수업을 수강하는 원생은 <b>0.5명</b>으로 환산한다.`,
@@ -1255,9 +1288,35 @@ export function incentiveContractHtml(args: {
             },
           ]
         : []),
-      {
-        text: `상기 인센티브 측정 단가는 "갑"과 "을"의 합의에 따라 변경될 수 있으며, 인센티브 변경 시 본 계약서를 갱신 작성하기로 한다.`,
-      },
+      { text: changeClause },
+    ];
+    art3 = `<div class="clause"><h3>제 3조 (인센티브의 산정방법)</h3>
+    ${subs.map((s, i) => `<p class="sub">${CIRC[i]} ${s.text}</p>${s.after ?? ""}`).join("\n    ")}</div>`;
+  } else if (tiers || snapshotOwn) {
+    // 강사(담당 원생)인데 **구간표**이거나 **매월 15일 현재 인원**으로 세는 계약 — 아래의 원문(초과 인원 ×
+    // 기준금액 · 회차 비례)과 산정 방법이 달라 조항을 따로 짠다. 번호는 CIRC 로 이어 붙인다.
+    const subs: Array<{ text: string; after?: string }> = [
+      tiers
+        ? {
+            text: `"을"이 담당한 원생 수가 아래 구간표의 구간에 해당하는 경우 그 구간의 금액에서 퇴직금 귀속분을 제외한 나머지 금액을 인센티브로 지급하며, 가장 낮은 구간에 미치지 못하는 달에는 인센티브를 지급하지 아니한다.`,
+            after: tierTable,
+          }
+        : {
+            text: `"을"이 담당한 원생 중 "갑"과 "을"의 협의에 따라 정한 기준 인원수를 초과한 경우 초과 원생수 1인당 기준금액을 곱한 금액에서 퇴직금 귀속분을 제외한 나머지 금액을 인센티브로 지급한다.`,
+            after: kvTable,
+          },
+      ...(snapshotOwn
+        ? [{ text: `원생 수는 <b>매월 15일 현재</b> "을"이 담당하는 재원생 수를 기준으로 산정한다.` }]
+        : []),
+      ...(revPctTxt
+        ? [
+            {
+              text: `"을"이 담당한 원생의 해당 월 수강료 매출에 아래 배분율을 곱한 금액을 인센티브로 지급한다. 월 중간에 입학·전출·퇴원한 원생의 수강료는 실제 수업 회차에 비례하여 산정한다.`,
+              after: `<table class="kv"><tr><th>매출 배분율</th><td colspan="3"><b>${esc(revPctTxt)}</b> <span class="muted">(담당 원생 수강료 매출 × ${esc(revPctTxt)})</span></td></tr></table>`,
+            },
+          ]
+        : []),
+      { text: changeClause },
     ];
     art3 = `<div class="clause"><h3>제 3조 (인센티브의 산정방법)</h3>
     ${subs.map((s, i) => `<p class="sub">${CIRC[i]} ${s.text}</p>${s.after ?? ""}`).join("\n    ")}</div>`;

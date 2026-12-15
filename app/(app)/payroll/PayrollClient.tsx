@@ -4,6 +4,7 @@ import React, { useEffect, useState, useCallback, useRef } from "react";
 import dynamic from 'next/dynamic';
 const RevenueReviewDialog=dynamic(()=>import('./RevenueReviewDialog'),{ssr:false});
 import { won } from "@/lib/format";
+import HeadcountButton from "@/components/HeadcountButton";
 import {
   PAY_SCHEME_LABEL,
   INCOME_TYPE_LABEL,
@@ -73,6 +74,8 @@ interface Rec {
   studentCount: number | null;
   studentUnits: number | null;
   incentiveManual: number;
+  /** 15일자 인원으로 산정하는 계약의 그 달 근거 — 받은 인원으로 산정했는지(received), 못 받아 직접 넣은 학생 수로 했는지 */
+  headcount?: { received: boolean; scope: "ACADEMY" | "OWN"; asOf?: string; count?: number; found?: boolean; override?: number | null } | null;
   studentCardReview?: { confirmedBy: string; confirmedAt: string; importedAt: string; calculatedAt: string | null; studentCount: number; units: number } | null;
   classRevenue: number | null;
   bonus: number;
@@ -404,6 +407,8 @@ export default function PayrollClient({
           j.locked.map((e: any) => `· ${e.note}`).join("\n") +
           `\n→ 잘못된 발송이면 상태 필터를 '발송완료' 로 좁혀 «🔓 발송 잠금 해제» 후 다시 산정하세요.`
       );
+    // 15일자 인원 — 이번 산정에서 새로 받았거나, 받으려다 못 받았을 때만 알린다
+    if (j.headcount?.status === "SYNCED") msgs.push(`👥 ${j.headcount.message}`);
     if (msgs.length) alert(msgs.join("\n\n"));
   }
 
@@ -884,6 +889,8 @@ export default function PayrollClient({
         <button className="btn-primary" onClick={run} disabled={!!busy}>
           {busy === "calc" ? "산정 중…" : "급여 일괄 산정"}
         </button>
+        {/* 인원 산정 방식이 「매월 15일 현재 인원」인 인센티브 계약이 있는 달에만 보인다(급여 기록이 없는 달에도) */}
+        <HeadcountButton year={year} month={month} disabled={!!busy} reloadKey={recs} onChanged={load} />
         <button
           className="btn-outline"
           onClick={() => setAddOpen(true)}
@@ -1609,7 +1616,50 @@ export default function PayrollClient({
                     <div className="grid grid-cols-[4.25rem_4.5rem_repeat(4,2.6rem)_4.5rem_2.75rem_auto] items-center gap-x-1.5">
                       {/* ① 학생수(인센티브) / 매출(비율제) */}
                       <div>
-                        {r.payScheme === "INCENTIVE" &&
+                        {/* 15일자 인원으로 산정하는 계약 — 학생 칸은 늘 열어 둔다(직접 넣으면 그 값이 이긴다).
+                            받은 인원으로 산정했는지 · 직접 넣은 값으로 했는지 · 아직 못 받았는지를 밑에 적는다 */}
+                        {r.payScheme === "INCENTIVE" && r.headcount && (
+                          <div>
+                            <InlineInput
+                              label=""
+                              title={
+                                r.headcount.received
+                                  ? "학생수 — 비워 두면 학생카드 15일자 인원으로 산정합니다. 직접 넣으면 그 값이 이깁니다."
+                                  : "학생수 (15일자 인원 미수신 — 직접 입력)"
+                              }
+                              value={inputs[r.employeeId]?.studentCount ?? ""}
+                              onChange={(v) => setInput(r.employeeId, "studentCount", v)}
+                            />
+                            {r.headcount.received && r.headcount.override == null && (
+                              <div
+                                className={`text-[10px] whitespace-nowrap ${r.headcount.found === false ? "text-red-600" : "text-emerald-700"}`}
+                                title={
+                                  `${r.headcount.asOf ?? ""} 현재 ${r.headcount.scope === "ACADEMY" ? "학원 전체 재원생" : "담당 재원생"} — 학생카드에서 받은 인원으로 산정했습니다` +
+                                  (r.headcount.found === false ? " · 학생카드에 이 이름의 담임이 없습니다(성명 확인)" : "")
+                                }
+                              >
+                                15일 {Number(r.headcount.count ?? 0).toLocaleString("ko-KR")}명
+                              </div>
+                            )}
+                            {r.headcount.received && r.headcount.override != null && (
+                              <div
+                                className="text-[10px] leading-tight text-amber-700 whitespace-nowrap"
+                                title={`직접 넣은 학생 수(${r.headcount.override}명)로 산정했습니다. 학생카드 15일자 인원은 ${Number(r.headcount.count ?? 0).toLocaleString("ko-KR")}명입니다 — 그 인원으로 산정하려면 이 칸을 비우고 저장하세요.`}
+                              >
+                                {/* 칸 폭(4.25rem)에 한 줄로 안 들어가 옆 입력칸에 가렸다 — 두 줄로 나눈다 */}
+                                <span className="block">직접 입력</span>
+                                <span className="block text-slate-500">15일 {Number(r.headcount.count ?? 0).toLocaleString("ko-KR")}명</span>
+                              </div>
+                            )}
+                            {!r.headcount.received && (
+                              <div className="text-[10px] leading-tight text-amber-700 whitespace-nowrap" title="학생카드 15일자 인원을 아직 받지 못해 직접 넣은 학생 수로 산정했습니다. 위의 «학생카드 15일자 인원» 에서 받아 올 수 있습니다.">
+                                <span className="block">15일 인원</span>
+                                <span className="block">미수신</span>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                        {r.payScheme === "INCENTIVE" && !r.headcount &&
                           (r.studentUnits != null ? (
                             <span
                               className="text-[11px] bg-indigo-50 text-indigo-700 rounded px-2 py-1 whitespace-nowrap"

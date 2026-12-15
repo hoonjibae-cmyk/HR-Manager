@@ -19,6 +19,7 @@ export const ACTION_LABEL: Record<string, string> = {
   PAYROLL_UNLOCK: "발송 잠금 해제",
   PAYROLL_TIMESHEET: "시간기록표 반영",
   PAYROLL_INCENTIVE: "인센티브 명단 반영",
+  HEADCOUNT_SYNC: "학생카드 15일자 인원 수신",
   PAYROLL_REVENUE_REVIEW: "학생카드 매출 검토·확정",
   PAYROLL_EXPORT: "세무사무소 제출자료 내려받기",
   PAYSLIP_SEND: "명세서 발송",
@@ -74,6 +75,8 @@ export const SENSITIVE_ACTIONS = [
   "PAYROLL_RUN",
   "PAYROLL_EDIT",
   "PAYROLL_REVENUE_REVIEW",
+  // 15일자 인원 — 그 숫자가 인센티브 금액을 정한다
+  "HEADCOUNT_SYNC",
   "PAYROLL_DELETE",
   "PAYROLL_UNLOCK",
   "PAYSLIP_SEND",

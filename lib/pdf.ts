@@ -479,6 +479,11 @@ table.kv tr.nc-row th,table.kv tr.nc-row td{border-top:1.6px solid #64748b;}
 table.grid{width:100%;border-collapse:collapse;margin:7px 0;table-layout:fixed;}
 table.grid th,table.grid td{border:1px solid #cbd5e1;padding:5px 8px;font-size:9.6pt;vertical-align:middle;text-align:center;word-break:keep-all;}
 table.grid th{background:#f5f8ff;font-weight:700;color:#334155;}
+/* 인센티브 구간표(별지) — 줄이 여럿이라 칸 여백을 줄인다. 한 장짜리 서식이라 높이가 곧 장수다 */
+table.grid.tiers{margin:5px 0;}
+table.grid.tiers th,table.grid.tiers td{padding:2.5px 6px;font-size:9.2pt;}
+/* 3단(구간 7개 이상) — 칸이 여섯이라 글자를 조금 줄이고 줄바꿈 없이 싣는다 */
+table.grid.tiers.wide th,table.grid.tiers.wide td{padding:2.5px 3px;font-size:8.4pt;white-space:nowrap;}
 .clause{margin:8px 0;}
 .clause h3{font-size:11pt;margin:11px 0 3px;font-weight:800;color:#1f2d5a;}
 .clause p{margin:3px 0;}

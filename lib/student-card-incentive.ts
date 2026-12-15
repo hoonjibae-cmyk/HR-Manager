@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { hasTiers } from "./incentive-tiers";
 import { z } from "zod";
 import { governingContract, monthTermsDate } from "./contracts";
 import { summarizeIncentive, type RosterStudent } from "./incentive";
@@ -44,8 +45,14 @@ export function headcountEligibility(employee: any, year: number, month: number)
   if (contract.templateKey !== "INCENTIVE") return no("계약상 학생 수 기준 인센티브 대상이 아닙니다.");
   if (contract.incScope === "ACADEMY") return no("학원 전체 인원 기준 계약이므로 개인별 명단 연동 대상이 아닙니다.");
   if (contract.incScope && contract.incScope !== "OWN") return no("계약의 인센티브 산정 대상을 확인해 주세요.");
+  // 매월 15일 현재 인원으로 산정하는 계약은 수업횟수 명단이 아니라 15일자 인원으로 산정한다(lib/student-headcount.ts).
+  // 명단까지 받으면 회차 비례 인원이 15일자 인원을 덮는다.
+  if (contract.incCountMethod === "SNAPSHOT15")
+    return no("매월 15일 현재 인원 기준 계약이므로 수업횟수 명단 연동 대상이 아닙니다. 15일자 인원은 HR Manager가 따로 받아 갑니다.");
   if ((contract.incRevenuePercent ?? 0) > 0) return no("매출 비율이 설정된 계약은 이번 학생 수 자동 연동 대상에서 제외됩니다.");
-  if (!Number.isInteger(contract.incThreshold) || contract.incThreshold < 0 || !(contract.incPerStudent > 0))
+  // 구간표 계약은 기준 인원·1인당 금액이 없다 — 가중 인원만 받아 구간표로 산정한다(lib/incentive-tiers.ts).
+  if (!hasTiers(contract.incTiers)
+    && (!Number.isInteger(contract.incThreshold) || contract.incThreshold < 0 || !(contract.incPerStudent > 0)))
     return no("계약의 기준 인원과 1인당 인센티브 금액을 확인해 주세요.");
   return { eligible: true as const, reason: "", contract };
 }

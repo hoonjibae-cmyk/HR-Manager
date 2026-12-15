@@ -1,4 +1,7 @@
 import { NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
+import { normalizeTiers, tiersError } from "@/lib/incentive-tiers";
+import { normalizeIncCount } from "@/lib/student-headcount";
 import { logActivity } from "@/lib/activity";
 import { prisma } from "@/lib/db";
 import { isAuthed } from "@/lib/auth";
@@ -56,13 +59,37 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     "fixedNightHours",
   ])
     if (f in body) data[f] = numOrNull(body[f]);
-  // 인원 기준 인센티브의 산정 대상 — 방식(incCountMethod)은 ACADEMY 일 때만 뜻이 있어 함께 정리한다
-  if ("incScope" in body) {
-    data.incScope = body.incScope === "ACADEMY" ? "ACADEMY" : null;
-    data.incCountMethod =
-      body.incScope === "ACADEMY" ? body.incCountMethod || "SNAPSHOT15" : null;
-  }
   if ("payScheme" in body) data.templateKey = templateKeyOf(body.payScheme);
+  // 인센티브의 산정 대상·방식·구간표 — **고친 뒤의 급여형태**로 정리한다(신규 계약과 같은 함수).
+  // 월급+인센티브가 아니게 되면 셋 다 비우고, 구간표를 넣으면 기준 인원·기준금액을 비운다.
+  {
+    const nextIncentive = (data.templateKey ?? cur.templateKey) === "INCENTIVE";
+    if ("incScope" in body || "incCountMethod" in body || !nextIncentive) {
+      const c = normalizeIncCount({
+        incentive: nextIncentive,
+        incScope: "incScope" in body ? body.incScope : cur.incScope,
+        incCountMethod: "incCountMethod" in body ? body.incCountMethod : cur.incCountMethod,
+      });
+      data.incScope = c.incScope;
+      data.incCountMethod = c.incCountMethod;
+    }
+    if (!nextIncentive) {
+      if (cur.incTiers != null) data.incTiers = Prisma.DbNull;
+    } else if ("incTiers" in body) {
+      const tierProblem = tiersError(body.incTiers);
+      if (tierProblem) return NextResponse.json({ error: tierProblem }, { status: 400 });
+      const tiers = normalizeTiers(body.incTiers);
+      data.incTiers = tiers ?? Prisma.DbNull;
+      if (tiers) {
+        data.incThreshold = null;
+        data.incPerStudent = null;
+      }
+    } else if (normalizeTiers(cur.incTiers)) {
+      // 구간표는 그대로 두고 기준 인원·기준금액만 보내온 수정 — 구간표 계약에는 함께 두지 않는다
+      if ("incThreshold" in data) data.incThreshold = null;
+      if ("incPerStudent" in data) data.incPerStudent = null;
+    }
+  }
   if ("incomeType" in body) data.incomeType = body.incomeType || null;
   if ("stage" in body) data.stage = body.stage;
   if ("isProbation" in body) data.isProbation = !!body.isProbation;

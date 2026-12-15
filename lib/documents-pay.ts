@@ -4,6 +4,8 @@ import { won, wonUnit, ymd, ymdKo, josa, hoursLabel } from "./format";
 import { INCOME_TYPE_LABEL } from "./constants";
 import { logoImg, stampImg, type DocCompany, type DocEmployee } from "./documents";
 import { carryoverNotice, type CarryoverInfo } from "./leave-payout";
+import { countLabel } from "./incentive-tiers";
+import { headcountSubject } from "./student-headcount";
 import { ratioPctLabel } from "./non-compete";
 import { recordSplit, type BizPayer } from "./ratio-employee";
 import {splitNonCompeteStatement,NON_COMPETE_STATEMENT_NAME,type NonCompeteHistory} from './non-compete-statement';
@@ -767,6 +769,10 @@ export function payslipHtml(args: {
       // '근로의 대가가 아니다 · 통상시급에 넣지 않는다' 를 밝힌다(통상시급 = 총액에서 보상금을 뺀 금액 기준)
       return `<div class="small">· 경업금지 보상금: 근로계약서 제8조의 경업금지 의무에 대한 대가로, 월 지급 총액 중 임금과 구분해 지급하는 금액입니다. 근로의 대가가 아니므로 통상시급(수당 산정 기준)에 포함하지 않습니다(근로계약서 제4조). 경업금지 의무를 위반하면 지급받은 보상금 전액을 반환해야 합니다(같은 조).</div>`;
     })()}
+    ${(() => {
+      const note = incentiveBasisNote(bd);
+      return note ? `<div class="small">· ${esc(note)}</div>` : "";
+    })()}
     ${p.retentionD ? `<div class="small">· 퇴직유보금: 인센티브 원천액의 8.3%(1/12)로, 확인서에 따라 별도 통장으로 송금·적립됩니다.</div>` : ""}
     ${
       p.parkingD > 0
@@ -1072,6 +1078,28 @@ export function certLeaveUseHtml(args: { snapshot: LeaveCertSnapshot; company: D
       <div class="small" style="margin-top:3px">${esc(c.address)}${c.phone ? ` · ${esc(c.phone)}` : ""}</div>
     </div>
   </div>`;
+}
+
+/**
+ * 명세서 각주 — **구간표** 또는 **매월 15일 현재 인원**으로 산정한 달의 인센티브 근거.
+ * 급여 기록에 남긴 값(`breakdown.incentiveTier`·`breakdown.headcount`)을 그대로 적는다 — 다시 계산하지 않는다.
+ * 그래야 나중에 계약의 구간표가 바뀌어도 그 달 명세서가 따라 바뀌지 않는다. 둘 다 없는 달은 null(각주 없음 —
+ * 예전 명세서와 한 글자도 다르지 않다).
+ *   · 「인센티브 산정: 12월 15일 현재 담당 재원생 47명(학생카드 기준) → 구간표 45명 이상 50명 미만 500,000원」
+ *   · 구간표 없이 15일 인원만: 「인센티브 산정 인원: 12월 15일 현재 담당 재원생 43명(학생카드 기준)」
+ */
+export function incentiveBasisNote(bd: any): string | null {
+  const tier = bd?.incentiveTier;
+  // 받은 인원이 있어도 직접 넣은 학생 수로 산정한 달(override)은 '학생카드 기준' 이 아니다
+  const hc = bd?.headcount?.received && bd.headcount.override == null ? bd.headcount : null;
+  const validTier =
+    tier && typeof tier.count === "number" && typeof tier.amount === "number" && typeof tier.label === "string";
+  if (!validTier && !hc) return null;
+  const subject = hc ? `${headcountSubject(hc.scope === "ACADEMY" ? "ACADEMY" : "OWN", String(hc.asOf))} ` : "학생 ";
+  const source = hc ? "(학생카드 기준)" : "";
+  if (validTier)
+    return `인센티브 산정: ${subject}${countLabel(tier.count)}명${source} → 구간표 ${tier.label} ${won(tier.amount)}원`;
+  return `인센티브 산정 인원: ${subject}${countLabel(Number(hc.count))}명${source}`;
 }
 
 /* ==================== 인센티브 산정 내역서 (명세서 첨부) ==================== */

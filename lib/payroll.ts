@@ -5,6 +5,7 @@
 import { ScheduleDay, isContractorContract } from "./constants";
 import { hoursLabel } from "./format";
 import { unpaidLeaveCalcNote, type UnpaidLeaveMeta } from "./unpaid-leave";
+import { countLabel, normalizeTiers, settleTier, type IncentiveTier } from "./incentive-tiers";
 
 /** 근속연수 계산 등에서 쓰는 4.345주/월 */
 export const WEEKS_PER_MONTH = 4.345;
@@ -69,6 +70,11 @@ export interface EmployeePayInput {
   /** 매출 비율 인센티브 (0.15 = 15%) — 담당 학생 수강료 매출의 %.
    *  인원 기준(incThreshold/incPerStudent)과 다른 갈래이고, 둘 다 있으면 더해진다. */
   incRevenuePercent?: number | null;
+  /**
+   * 구간표(lib/incentive-tiers.ts) — 있으면 인원 기준 인센티브를 `(학생수 − 기준) × 기준금액` 대신
+   * **그 인원이 드는 구간의 금액**으로 낸다. 저장값(Json)을 그대로 넘겨도 된다(엔진이 정리해 읽는다).
+   */
+  incTiers?: IncentiveTier[] | unknown | null;
   /** 포괄임금 기본급 산정시간(월) — 계약서 '기본급 (209시간)'. 없으면 스케줄 환산시간 */
   fixedBaseHours?: number | null;
   /** 포괄임금 약정 시간외근로시간(월) — 월 급여에 미리 포함된 시간 */
@@ -270,6 +276,11 @@ export interface PayrollResult {
    */
   nonCompeteNonTaxP: number;
   incentiveP: number;
+  /**
+   * 구간표로 산정한 달의 근거 — 센 인원·든 구간·그 구간의 금액. 구간표가 없는 계약은 null.
+   * 명세서가 이 값으로 「학생 43명 → 40명 이상 45명 미만 300,000원」을 적는다(다시 계산하지 않는다).
+   */
+  incentiveTier: { count: number; index: number; label: string; amount: number } | null;
   bonusP: number;
   /**
    * 유급휴직 급여·휴업수당 — 휴직·휴업 기간에 정상 급여 대신 따로 지급한 몫(없으면 0). 과세 근로소득이고
@@ -1083,18 +1094,30 @@ export function computePayroll(
   //  ① 인원 기준: (가중 인원 − 기준 인원) × 기준금액
   //  ② 매출 비율: 담당 학생 수강료 매출 × 배분율 (명단 업로드로 매출이 들어온 달)
   let incentiveP = 0;
+  let incentiveTier: PayrollResult["incentiveTier"] = null;
   if (emp.payScheme === "INCENTIVE") {
     const th = emp.incThreshold ?? 0;
     const per = emp.incPerStudent ?? 0;
     // 명단 기반 가중 인원(월중 입학·전출·퇴원 회차 비례)이 있으면 우선 사용
     const cnt = month.studentUnits ?? month.studentCount ?? 0;
-    const over = Math.max(cnt - th, 0);
-    incentiveP = round0(over * per);
-    if (over > 0) {
-      const cntTxt = Number.isInteger(cnt) ? String(cnt) : cnt.toFixed(3);
+    // 구간표가 있는 계약은 구간표로만 산정한다 — 그 인원이 드는 구간의 금액 그대로(lib/incentive-tiers.ts)
+    const tiers = normalizeTiers(emp.incTiers);
+    if (tiers) {
+      const settled = settleTier(tiers, cnt);
+      incentiveP = settled.amount;
+      incentiveTier = { count: cnt, ...settled };
       notes.push(
-        `인센티브: (학생 ${cntTxt}${month.studentUnits != null ? "명(가중)" : ""} - 기준 ${th}) × ${per.toLocaleString()}원`
+        `인센티브(구간표): 학생 ${countLabel(cnt)}명 → ${settled.label} ${settled.amount.toLocaleString()}원`
       );
+    } else {
+      const over = Math.max(cnt - th, 0);
+      incentiveP = round0(over * per);
+      if (over > 0) {
+        const cntTxt = Number.isInteger(cnt) ? String(cnt) : cnt.toFixed(3);
+        notes.push(
+          `인센티브: (학생 ${cntTxt}${month.studentUnits != null ? "명(가중)" : ""} - 기준 ${th}) × ${per.toLocaleString()}원`
+        );
+      }
     }
     // 매출 비율 인센티브 — 첨부되는 「인센티브 산정 내역서」와 같은 자리에서 반올림한다
     const revPct = emp.incRevenuePercent ?? 0;
@@ -1292,6 +1315,7 @@ export function computePayroll(
     nonCompeteP,
     nonCompeteNonTaxP,
     incentiveP,
+    incentiveTier,
     bonusP,
     leavePayP,
     unusedLeaveP,

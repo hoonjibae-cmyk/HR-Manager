@@ -123,6 +123,12 @@ export interface ContractLike {
   incPerStudent: number | null;
   /** 매출 비율 인센티브 (0.15 = 15%) */
   incRevenuePercent?: number | null;
+  /** 인원 기준 인센티브의 산정 대상(null/"OWN" 담당 원생 · "ACADEMY" 학원 전체) */
+  incScope?: string | null;
+  /** 인원 산정 방식("SNAPSHOT15" 매월 15일 현재 인원 · null/"WEIGHTED" 회차 비례 가중) */
+  incCountMethod?: string | null;
+  /** 구간표(lib/incentive-tiers.ts) — 있으면 구간의 금액으로 산정한다 */
+  incTiers?: unknown;
   ratioPercent: number | null;
   ratioMinGuarantee?: number | null;
   /** 위탁계약(프리랜서) — 근로기준법 항목 일절 미적용 */
@@ -370,7 +376,15 @@ export function withContractTerms<T extends Record<string, any>>(
     isContractor: gov.isContractor,
     ratioEmployee: m.ratioEmployee,
   });
-  return { ...emp, ...m };
+  // 인센티브의 산정 대상·방식·구간표는 **카드에 거울이 없다**(계약 전용 값) — 그 달 계약에서 얹는다.
+  // mirrorFromContract 에 넣지 않는 이유: 그 결과는 카드(Employee)를 고치는 데도 쓰여, 카드에 없는 열을 쓰게 된다.
+  return {
+    ...emp,
+    ...m,
+    incScope: gov.incScope ?? null,
+    incCountMethod: gov.incCountMethod ?? null,
+    incTiers: gov.incTiers ?? null,
+  };
 }
 
 /** 직원들에게 그 달(year·month) 계약 조건을 덮어씌운 사본 — 급여 산정·명단 반영·명세서용 */

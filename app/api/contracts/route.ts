@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { normalizeTiers, tiersError } from "@/lib/incentive-tiers";
+import { normalizeIncCount } from "@/lib/student-headcount";
 import { logActivity } from "@/lib/activity";
 import { prisma } from "@/lib/db";
 import { isAuthed } from "@/lib/auth";
@@ -118,6 +120,19 @@ export async function POST(req: Request) {
   const isContractor = ratio.isContractor;
   const ratioEmployee = ratio.ratioEmployee;
 
+  // 인센티브의 구간표·산정 방식 — 월급+인센티브 계약에만 남긴다(화면·서버가 같은 검사 함수를 쓴다)
+  const incentiveScheme = payScheme === "INCENTIVE";
+  if (incentiveScheme) {
+    const tierProblem = tiersError(body.incTiers);
+    if (tierProblem) return NextResponse.json({ error: tierProblem }, { status: 400 });
+  }
+  const incTiers = incentiveScheme ? normalizeTiers(body.incTiers) : null;
+  const incCount = normalizeIncCount({
+    incentive: incentiveScheme,
+    incScope: body.incScope,
+    incCountMethod: body.incCountMethod,
+  });
+
   // 경업금지 보상금 — 월급제·인센티브 근로계약만. **교수부는 새 계약마다 반드시 적는다**
   // (근로계약서에 경업금지 조항이 들어가는 조건이다). 옛 계약을 옮겨 적는 경우처럼 조항을 넣지
   // 않을 때는 화면에서 명시적으로 체크해야 하고(skipNonCompete), 작업 이력에 남는다.
@@ -217,14 +232,16 @@ export async function POST(req: Request) {
         mealAllow: wage.mealAllow,
         carAllow: wage.carAllow,
         nonCompetePay: nc.value,
-        incThreshold: numOrNull(body.incThreshold, emp.incThreshold),
-        incPerStudent: numOrNull(body.incPerStudent, emp.incPerStudent),
+        // 구간표가 있는 계약은 구간표로만 산정한다 — 기준 인원·기준금액을 함께 두지 않는다(어느 쪽으로
+        // 계산했는지 계약서만 보고 알 수 없게 된다).
+        incThreshold: incTiers ? null : numOrNull(body.incThreshold, emp.incThreshold),
+        incPerStudent: incTiers ? null : numOrNull(body.incPerStudent, emp.incPerStudent),
         incRevenuePercent: numOrNull(body.incRevenuePercent, emp.incRevenuePercent),
-        // 인원 기준 인센티브의 산정 대상·재원생 산정 방식 (교수부장 = ACADEMY).
-        // 방식은 ACADEMY 일 때만 뜻이 있다 — 담당 원생 기준으로 되돌리면 함께 비운다.
-        incScope: body.incScope === "ACADEMY" ? "ACADEMY" : null,
-        incCountMethod:
-          body.incScope === "ACADEMY" ? body.incCountMethod || "SNAPSHOT15" : null,
+        // 인원 기준 인센티브의 산정 대상(담당 원생 · 학원 전체)과 인원 산정 방식(매월 15일 현재 · 회차 비례).
+        // 정리 규칙은 normalizeIncCount 한곳 — 조건 수정·직원 등록과 같다.
+        incScope: incCount.incScope,
+        incCountMethod: incCount.incCountMethod,
+        incTiers: incTiers ?? undefined,
         ratioPercent,
         ratioMinGuarantee: numOrNull(body.ratioMinGuarantee, emp.ratioMinGuarantee),
         nonCompeteRatio: ncr.value,

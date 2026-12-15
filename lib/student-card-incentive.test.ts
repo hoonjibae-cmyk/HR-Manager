@@ -142,3 +142,32 @@ describe("학생카드 확인 자료 검증·반영", () => {
     expect(state.roster).toEqual([{ name: "원래 명단" }]); expect(calculate).not.toHaveBeenCalled();
   });
 });
+
+describe("15일자 인원·구간표 계약과 수업횟수 명단 연동", () => {
+  const tiers = [{ from: 40, amount: 300000 }, { from: 45, amount: 500000 }];
+
+  it("매월 15일 현재 인원으로 산정하는 계약은 명단 연동 대상이 아니다 — 15일 인원을 회차 비례 인원이 덮지 않게", () => {
+    const r = headcountEligibility(employee({ contracts: [contract({ incCountMethod: "SNAPSHOT15" })] }), 2026, 11);
+    expect(r.eligible).toBe(false);
+    expect(r.reason).toContain("매월 15일 현재 인원 기준 계약");
+    const withTiers = headcountEligibility(
+      employee({ contracts: [contract({ incCountMethod: "SNAPSHOT15", incTiers: tiers, incThreshold: null, incPerStudent: null })] }),
+      2026,
+      11
+    );
+    expect(withTiers.eligible).toBe(false);
+  });
+
+  it("구간표 계약(회차 비례)은 기준 인원·1인당 금액이 없어도 명단 연동이 된다", () => {
+    const e = employee({ contracts: [contract({ incTiers: tiers, incThreshold: null, incPerStudent: null })] });
+    expect(headcountEligibility(e, 2026, 11).eligible).toBe(true);
+    expect(incentiveEligibility(e, 2026, 11).kind).toBe("HEADCOUNT");
+  });
+
+  it("구간표도 기준 인원도 없는 계약은 예전처럼 막는다", () => {
+    const e = employee({ contracts: [contract({ incThreshold: null, incPerStudent: null })] });
+    expect(headcountEligibility(e, 2026, 11).eligible).toBe(false);
+    const broken = employee({ contracts: [contract({ incTiers: [{ from: 40, amount: "" }], incThreshold: null, incPerStudent: null })] });
+    expect(headcountEligibility(broken, 2026, 11).eligible).toBe(false);
+  });
+});

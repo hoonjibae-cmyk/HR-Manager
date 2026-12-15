@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import IncentiveTermsFields, { incentiveFormError, incentiveFormInitial, incentivePayload } from "./IncentiveTermsFields";
 import { useRouter } from "next/navigation";
 import { CONTRACT_STAGE_LABEL, PAY_SCHEME_LABEL, INCOME_TYPE_LABEL, parseSchedule } from "@/lib/constants";
 import {
@@ -50,6 +51,8 @@ export interface ContractSnapshot {
   incScope: string | null;
   /** 재원생 수 산정 방식 (ACADEMY) — "SNAPSHOT15" | "WEIGHTED" */
   incCountMethod: string | null;
+  /** 구간표(lib/incentive-tiers.ts) — 없으면 null */
+  incTiers?: unknown;
   ratioPercent: number | null; // 0~1
   ratioMinGuarantee: number | null;
   isContractor: boolean;
@@ -100,8 +103,7 @@ export default function ContractEditForm({
     incThreshold: contract.incThreshold ?? "",
     incPerStudent: contract.incPerStudent ?? "",
     incRevenuePercent: contract.incRevenuePercent != null ? contract.incRevenuePercent * 100 : "",
-    incScope: contract.incScope ?? "",
-    incCountMethod: contract.incCountMethod ?? "SNAPSHOT15",
+    ...incentiveFormInitial(contract),
     ratioPercent: contract.ratioPercent != null ? contract.ratioPercent * 100 : "",
     ratioMinGuarantee: contract.ratioMinGuarantee ?? "",
     ratioEmployee: !!contract.ratioEmployee,
@@ -162,6 +164,10 @@ export default function ContractEditForm({
       const imErr = insuredMonthlyError(f.insuredMonthlyWage === "" ? null : f.insuredMonthlyWage);
       if (imErr) return setErr(imErr);
     }
+    if (f.payScheme === "INCENTIVE") {
+      const incErr = incentiveFormError(f as any);
+      if (incErr) return setErr(incErr);
+    }
     setSaving(true);
     const res = await fetch(`/api/contracts/${contract.id}`, {
       method: "PATCH",
@@ -181,11 +187,8 @@ export default function ContractEditForm({
         positionAllow: f.positionAllow,
         mealAllow: f.mealAllow,
         carAllow: f.carAllow,
-        incThreshold: f.incThreshold === "" ? null : Number(f.incThreshold),
-        incPerStudent: f.incPerStudent === "" ? null : Number(f.incPerStudent),
-        incRevenuePercent: f.incRevenuePercent === "" ? null : Number(f.incRevenuePercent) / 100,
-        incScope: f.incScope || null,
-        incCountMethod: f.incCountMethod || null,
+        // 인센티브 조건(기준 인원·기준금액 또는 구간표, 산정 대상·방식) — 신규 계약과 같은 함수
+        ...incentivePayload(f as any),
         ratioPercent: f.ratioPercent === "" ? null : Number(f.ratioPercent) / 100,
         ratioMinGuarantee: f.ratioMinGuarantee === "" ? null : Number(f.ratioMinGuarantee),
         isContractor: contractorNow,
@@ -335,26 +338,7 @@ export default function ContractEditForm({
           </>
         )}
         {f.payScheme === "INCENTIVE" && (
-          <>
-            <L label="인센티브 기준 학생수"><input type="number" className="input" value={f.incThreshold} onChange={(e) => set("incThreshold", e.target.value)} /></L>
-            <L label="기준 금액 (원)"><input type="number" className="input" value={f.incPerStudent} onChange={(e) => set("incPerStudent", e.target.value)} /></L>
-            <L label="매출 비율 인센티브 (%)"><input type="number" step="0.1" className="input" placeholder="없으면 비움" value={f.incRevenuePercent} onChange={(e) => set("incRevenuePercent", e.target.value)} /></L>
-            {/* 산정 대상 — 교수부장은 담당 원생이 아니라 학원 전체 재원생 기준. 별지 제1·3조 문구가 갈린다 */}
-            <L label="인센티브 산정 대상">
-              <select className="input" value={f.incScope} onChange={(e) => set("incScope", e.target.value)}>
-                <option value="">담당 원생 기준 (강사)</option>
-                <option value="ACADEMY">학원 전체 재원생 기준 (교수부장)</option>
-              </select>
-            </L>
-            {f.incScope === "ACADEMY" && (
-              <L label="재원생 수 산정 방식">
-                <select className="input" value={f.incCountMethod} onChange={(e) => set("incCountMethod", e.target.value)}>
-                  <option value="SNAPSHOT15">매월 15일 재원생 기준</option>
-                  <option value="WEIGHTED">가중인원 (수업 회차 비례)</option>
-                </select>
-              </L>
-            )}
-          </>
+          <IncentiveTermsFields value={f as any} set={set} perStudentLabel="기준 금액 (원)" />
         )}
         <L label="비고"><input className="input" value={f.note} onChange={(e) => set("note", e.target.value)} /></L>
       </div>

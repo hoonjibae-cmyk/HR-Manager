@@ -23,6 +23,14 @@ const CHECKS: Array<{ label: string; run: () => Promise<unknown> }> = [
     run: () => prisma.contract.findFirst({ select: { insuredMonthlyWage: true } }),
   },
   {
+    label: "Contract.incTiers (인센티브 구간표)",
+    run: () => prisma.contract.findFirst({ select: { incTiers: true } }),
+  },
+  {
+    label: "StudentHeadcount (학생카드 15일자 인원)",
+    run: () => prisma.studentHeadcount.findFirst({ select: { id: true } }),
+  },
+  {
     label: "LeaveRequest.workPlan (업무조치사항)",
     run: () => prisma.leaveRequest.findFirst({ select: { workPlan: true } }),
   },

@@ -139,6 +139,8 @@ export function empToPayInput(e: any): EmployeePayInput {
     incThreshold: e.incThreshold,
     incPerStudent: e.incPerStudent,
     incRevenuePercent: e.incRevenuePercent,
+    // 구간표는 카드에 거울이 없다 — 그 달 계약에서 얹어 온 값(withContractTerms)만 쓴다
+    incTiers: e.incTiers ?? null,
     ratioPercent: e.ratioPercent,
     ratioMinGuarantee: e.ratioMinGuarantee,
     ratioEmployee: e.ratioEmployee ?? false,
@@ -202,6 +204,7 @@ export function contractToDoc(ct: any): DocContract {
     incRevenuePercent: ct.incRevenuePercent,
     incScope: ct.incScope,
     incCountMethod: ct.incCountMethod,
+    incTiers: ct.incTiers ?? null,
     isContractor: ct.isContractor ?? false,
     // 계약의 세무구분·4대보험 기준 시급 — 3.3% 시급제 근로계약서 제4조의 문구가 이 둘로 정해진다
     incomeType: ct.incomeType ?? null,

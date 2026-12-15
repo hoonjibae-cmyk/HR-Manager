@@ -40,9 +40,29 @@ export async function GET(req: Request) {
     const h = r.status === "SENT" ? undefined : holds?.people.get(r.employeeId);
     return h ? { reason: h.reason, by: h.by, at: formatKst(h.at) } : null;
   };
+  // 15일자 인원으로 산정한 달의 근거(받은 인원으로 했는지·못 받아 직접 넣은 값으로 했는지) — 산정 때 기록에 남긴 값
+  const headcountOf = (breakdown: string | null) => {
+    try {
+      const h = breakdown ? JSON.parse(breakdown)?.headcount : null;
+      return h && typeof h === "object"
+        ? {
+            received: !!h.received,
+            scope: h.scope === "ACADEMY" ? "ACADEMY" : "OWN",
+            asOf: h.asOf,
+            count: h.count,
+            found: h.found,
+            // 직접 넣은 학생 수로 산정했으면 그 값(받은 인원은 쓰이지 않았다)
+            override: typeof h.override === "number" ? h.override : null,
+          }
+        : null;
+    } catch {
+      return null;
+    }
+  };
   return NextResponse.json(
     recs.map((r) => ({
       ...r,
+      headcount: headcountOf(r.breakdown),
       unpaid: flags.get(r.id) ?? null,
       studentCardReview: reviews.get(r.employeeId) ?? null,
       sendHold: holdOf(r),

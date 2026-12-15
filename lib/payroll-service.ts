@@ -10,6 +10,7 @@ import {
 } from "./payroll";
 import { getActiveRates, getTaxTable, empToPayInput } from "./repo";
 import { summarizeIncentive, isRevenueRoster, type RosterStudent } from "./incentive";
+import { headcountKeyOf, snapshotScopeOf, usesSnapshot15 } from "./student-headcount";
 import { overtimeInputsFor } from "./makeup-service";
 import { mergeOvertimeHours, ledgerApplied } from "./overtime-inputs";
 import { parkingDeductionOf, isContractorContract, isRatioEmployee } from "./constants";
@@ -554,6 +555,14 @@ export async function runPayrollMonth(
     }
   }
 
+  // 매월 15일자 인원(학생카드에서 받아 둔 값) — 인원 산정 방식이 "매월 15일 현재 인원" 인 계약의 학생 수다
+  // (lib/student-headcount.ts). 받아 오는 일은 여기서 하지 않는다 — 산정은 저장된 값만 읽는다.
+  const headcountMap = new Map<string, any>();
+  if (emps.some((e) => usesSnapshot15(e))) {
+    const rows = await prisma.studentHeadcount.findMany({ where: { year, month } });
+    for (const r of rows) headcountMap.set(r.key, r);
+  }
+
   const results = [];
   const pendingRevenue = await pendingStudentCardRevenue(prisma,year,month,incEmpIds,true);
   for (const emp of emps) {
@@ -653,8 +662,21 @@ export async function runPayrollMonth(
     if (rosterRevenue != null) mInput.classRevenue = rosterRevenue;
 
     let incSummary: ReturnType<typeof summarizeIncentive> | null = null;
+    // 15일자 인원으로 산정하는 계약 — 받아 둔 값이 있으면 그 숫자가 그 달의 학생 수다. 수업횟수 명단이
+    // 남아 있어도(산정 방식을 바꾼 달) 쓰지 않는다. 아직 못 받았으면 비워 둔다 — 그때는 화면에서 직접
+    // 넣은 학생 수(studentCount)로 산정되고, 급여 화면이 '미수신' 을 띄운다.
+    // **직접 넣은 학생 수가 있으면 그 값이 이긴다**(받은 인원은 쓰지 않는다) — 환산 인원처럼 학생카드의
+    // 머릿수와 다르게 세기로 한 계약을 사람이 맞출 길이 있어야 하고, 넣어 둔 값이 조용히 뒤집히면 안 된다.
+    // 자동으로 돌아가려면 학생 칸을 비운다. 화면이 어느 쪽으로 산정했는지 적는다.
+    const snapshotContract = usesSnapshot15(emp);
+    const headcount = snapshotContract ? headcountMap.get(headcountKeyOf(emp)) ?? null : null;
+    let headcountOverride: number | null = null;
     if (emp.payScheme === "INCENTIVE") {
-      if (rosterStudents && rosterRevenue == null) {
+      if (snapshotContract) {
+        if (mInput.studentCount === undefined) mInput.studentCount = existing?.studentCount ?? null;
+        headcountOverride = headcount && mInput.studentCount != null ? Number(mInput.studentCount) : null;
+        mInput.studentUnits = headcount && headcountOverride === null ? headcount.count : null;
+      } else if (rosterStudents && rosterRevenue == null) {
         incSummary = summarizeIncentive(rosterStudents, {
           threshold: payInput.incThreshold ?? 0,
           perStudent: payInput.incPerStudent ?? 0,
@@ -841,6 +863,25 @@ export async function runPayrollMonth(
               excluded: ot.excluded,
             }
           : null,
+        // 구간표로 산정한 달의 근거(센 인원·든 구간·금액) — 명세서가 다시 계산하지 않고 이 값을 적는다
+        incentiveTier: r.incentiveTier ?? null,
+        // 15일자 인원으로 산정한 달 — 무엇의 인원을 언제 기준으로 받았는지. 못 받은 달은 received=false 로 남긴다
+        // (그 달은 직접 넣은 학생 수로 산정된 것이다 — 화면이 '미수신' 을 띄우는 근거).
+        headcount: snapshotContract
+          ? headcount
+            ? {
+                received: true,
+                scope: snapshotScopeOf(emp as any),
+                asOf: headcount.asOf,
+                count: headcount.count,
+                found: headcount.found,
+                fetchedAt: headcount.fetchedAt,
+                basis: headcount.basis,
+                // 직접 넣은 학생 수로 산정했으면 그 값 — 받은 인원(count)은 쓰이지 않았다
+                ...(headcountOverride !== null ? { override: headcountOverride } : {}),
+              }
+            : { received: false, scope: snapshotScopeOf(emp as any) }
+          : null,
         // 인센티브 명단 산정 요약 (상세는 IncentiveStudent 테이블)
         incentive: incSummary
           ? {
@@ -999,7 +1040,10 @@ export async function updateDeductions(payrollId: number, patch: DeductionPatch)
     // 월중 계약 갱신이 있었던 달이면 동일한 가중 조건으로 재산출.
     // 휴직·휴업은 **이 기록을 산정할 때 쓴 것**을 넘긴다 — 저장된 지급 비율(prorationRatio)과 짝이 맞아야 한다.
     // 그 사이 등록이 바뀌었다면 급여 화면이 「다시 산정 필요」로 따로 알린다.
-    const payInput = empToPayInput(rec.employee);
+    // 보수조건은 카드가 아니라 **그 달 계약**에서 읽는다(runPayrollMonth 와 같은 길) — 구간표처럼 카드에 거울이
+    // 없는 조건은 카드로는 아예 안 보이고, 그대로 재산출하면 인센티브가 0 이 되어 공제·유보금이 덜 잡힌다.
+    const [monthEmp] = await employeesWithMonthTerms([rec.employee], rec.year, rec.month);
+    const payInput = empToPayInput(monthEmp);
     const unpaidMeta = readUnpaidLeaveMeta(rec.breakdown);
     const segMap = await wageSegmentsFor(
       [rec.employee],

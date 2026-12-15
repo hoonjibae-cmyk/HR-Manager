@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { normalizeTiers, tierRangeLabel } from "@/lib/incentive-tiers";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/db";
 import { leaveSummaryFor } from "@/lib/repo";
@@ -130,6 +131,10 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
         ratioWageCap: shown.ratioWageCap ?? null,
         insuredHourlyWage: shown.insuredHourlyWage ?? null,
         insuredMonthlyWage: shown.insuredMonthlyWage ?? null,
+        // 인센티브의 구간표·산정 대상·방식 — 계약 전용 값(카드에 거울이 없다)
+        incTiers: normalizeTiers((shown as any).incTiers),
+        incScope: ((shown as any).incScope ?? null) as string | null,
+        incCountMethod: ((shown as any).incCountMethod ?? null) as string | null,
       }
     : {
         payScheme: emp.payScheme,
@@ -147,6 +152,9 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
         isContractor: emp.isContractor,
         ratioEmployee: emp.ratioEmployee,
         ratioWageCap: emp.ratioWageCap ?? null,
+        incTiers: null as ReturnType<typeof normalizeTiers>,
+        incScope: null as string | null,
+        incCountMethod: null as string | null,
         // 카드에는 거울이 없다 — 계약에만 적는 값이다
         insuredHourlyWage: null as number | null,
         insuredMonthlyWage: null as number | null,
@@ -465,8 +473,27 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
                   <b>{wonUnit(terms.baseWage + terms.positionAllow)}</b>
                 </Row>
               )}
-              {terms.payScheme === "INCENTIVE" && (terms.incThreshold || terms.incPerStudent) && (
+              {terms.payScheme === "INCENTIVE" && !terms.incTiers && (terms.incThreshold || terms.incPerStudent) && (
                 <Row k="인센티브">학생 {terms.incThreshold}명 초과 시 1명당 {won(terms.incPerStudent)}원</Row>
+              )}
+              {terms.payScheme === "INCENTIVE" && terms.incTiers && (
+                <Row k="인센티브(구간표)">
+                  <span className="break-keep">
+                    {terms.incTiers.map((t, i) => (
+                      <span key={i} className="block">
+                        {tierRangeLabel(terms.incTiers!, i)} → {won(t.amount)}원
+                      </span>
+                    ))}
+                  </span>
+                </Row>
+              )}
+              {terms.payScheme === "INCENTIVE" && (terms.incScope === "ACADEMY" || terms.incCountMethod === "SNAPSHOT15") && (
+                <Row k="인원 기준">
+                  <span className="break-keep">
+                    {terms.incScope === "ACADEMY" ? "학원 전체 재원생" : "담당 원생"} ·{" "}
+                    {terms.incCountMethod === "SNAPSHOT15" ? "매월 15일 현재 인원(학생카드 자동 수신)" : "가중인원(수업 회차 비례)"}
+                  </span>
+                </Row>
               )}
               {terms.payScheme === "INCENTIVE" && terms.incRevenuePercent != null && (
                 <Row k="인센티브(매출)">
@@ -621,6 +648,10 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
                   incThreshold: emp.incThreshold,
                   incPerStudent: emp.incPerStudent,
                   incRevenuePercent: emp.incRevenuePercent,
+                  // 산정 대상·방식·구간표는 카드에 없다 — 보수 카드와 같은 계약에서 읽어 갱신 계약이 잇게 한다
+                  incScope: (shown as any)?.incScope ?? null,
+                  incCountMethod: (shown as any)?.incCountMethod ?? null,
+                  incTiers: (shown as any)?.incTiers ?? null,
                   ratioPercent: emp.ratioPercent,
                   ratioMinGuarantee: emp.ratioMinGuarantee,
                   fixedBaseHours: emp.fixedBaseHours,
@@ -807,6 +838,7 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
                         incRevenuePercent: c.incRevenuePercent,
                         incScope: (c as any).incScope ?? null,
                         incCountMethod: (c as any).incCountMethod ?? null,
+                        incTiers: (c as any).incTiers ?? null,
                         ratioPercent: c.ratioPercent,
                         ratioMinGuarantee: c.ratioMinGuarantee,
                         ratioEmployee: c.ratioEmployee,

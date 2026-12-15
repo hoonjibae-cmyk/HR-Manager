@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import IncentiveTermsFields, { incentiveFormError, incentiveFormInitial, incentivePayload } from "./IncentiveTermsFields";
 import { useRouter } from "next/navigation";
 import { CONTRACT_STAGE_LABEL, PAY_SCHEME_LABEL, INCOME_TYPE_LABEL, parseSchedule } from "@/lib/constants";
 import {
@@ -51,6 +52,10 @@ interface EmpSnapshot {
   incThreshold: number | null;
   incPerStudent: number | null;
   incRevenuePercent: number | null; // 0~1
+  /** 지금 계약의 산정 대상·방식·구간표 — 카드에는 없는 계약 전용 값이라 갱신 계약이 이어받게 따로 넘긴다 */
+  incScope?: string | null;
+  incCountMethod?: string | null;
+  incTiers?: unknown;
   ratioPercent: number | null; // 0~1
   ratioMinGuarantee?: number | null;
   fixedBaseHours?: number | null;
@@ -115,9 +120,8 @@ export default function NewContractForm({ emp }: { emp: EmpSnapshot }) {
     incThreshold: emp.incThreshold ?? "",
     incPerStudent: emp.incPerStudent ?? "",
     incRevenuePercent: emp.incRevenuePercent != null ? emp.incRevenuePercent * 100 : "",
-    // 직원 카드에는 없는 계약 전용 값 — 갱신 계약도 여기서 다시 고른다 (기본: 담당 원생 기준)
-    incScope: "",
-    incCountMethod: "SNAPSHOT15",
+    // 직원 카드에는 없는 계약 전용 값 — 갱신 계약은 지금 계약의 산정 대상·방식·구간표를 잇는다
+    ...incentiveFormInitial(emp),
     ratioPercent: emp.ratioPercent != null ? emp.ratioPercent * 100 : "",
     ratioMinGuarantee: emp.ratioMinGuarantee ?? "",
     isContractor: initialContractor,
@@ -233,6 +237,10 @@ export default function NewContractForm({ emp }: { emp: EmpSnapshot }) {
       if (imErr) return setErr(imErr);
     }
     if (imMissing && !f.skipInsuredWage) return setErr(INSURED_MONTHLY_REQUIRED_MESSAGE);
+    if (f.payScheme === "INCENTIVE") {
+      const incErr = incentiveFormError(f as any);
+      if (incErr) return setErr(incErr);
+    }
     setSaving(true);
     const res = await fetch("/api/contracts", {
       method: "POST",
@@ -249,11 +257,8 @@ export default function NewContractForm({ emp }: { emp: EmpSnapshot }) {
         positionAllow: f.positionAllow,
         mealAllow: f.mealAllow,
         carAllow: f.carAllow,
-        incThreshold: f.incThreshold === "" ? null : Number(f.incThreshold),
-        incPerStudent: f.incPerStudent === "" ? null : Number(f.incPerStudent),
-        incRevenuePercent: f.incRevenuePercent === "" ? null : Number(f.incRevenuePercent) / 100,
-        incScope: f.incScope || null,
-        incCountMethod: f.incCountMethod || null,
+        // 인센티브 조건(기준 인원·기준금액 또는 구간표, 산정 대상·방식) — 조건 수정과 같은 함수
+        ...incentivePayload(f as any),
         ratioPercent: f.ratioPercent === "" ? null : Number(f.ratioPercent) / 100,
         ratioMinGuarantee: f.ratioMinGuarantee === "" ? null : Number(f.ratioMinGuarantee),
         isContractor: contractorNow,
@@ -422,28 +427,7 @@ export default function NewContractForm({ emp }: { emp: EmpSnapshot }) {
             <L label="차량유지비 (비과세)"><input type="number" className="input" value={f.carAllow} onChange={(e) => set("carAllow", e.target.value)} /></L>
           </>
         )}
-        {f.payScheme === "INCENTIVE" && (
-          <>
-            <L label="인센티브 기준 학생수"><input type="number" className="input" value={f.incThreshold} onChange={(e) => set("incThreshold", e.target.value)} /></L>
-            <L label="초과 1명당 금액 (원)"><input type="number" className="input" value={f.incPerStudent} onChange={(e) => set("incPerStudent", e.target.value)} /></L>
-            <L label="매출 비율 인센티브 (%)"><input type="number" step="0.1" className="input" placeholder="없으면 비움" value={f.incRevenuePercent} onChange={(e) => set("incRevenuePercent", e.target.value)} /></L>
-            {/* 산정 대상 — 교수부장은 담당 원생이 아니라 학원 전체 재원생 기준. 별지 제1·3조 문구가 갈린다 */}
-            <L label="인센티브 산정 대상">
-              <select className="input" value={f.incScope} onChange={(e) => set("incScope", e.target.value)}>
-                <option value="">담당 원생 기준 (강사)</option>
-                <option value="ACADEMY">학원 전체 재원생 기준 (교수부장)</option>
-              </select>
-            </L>
-            {f.incScope === "ACADEMY" && (
-              <L label="재원생 수 산정 방식">
-                <select className="input" value={f.incCountMethod} onChange={(e) => set("incCountMethod", e.target.value)}>
-                  <option value="SNAPSHOT15">매월 15일 재원생 기준</option>
-                  <option value="WEIGHTED">가중인원 (수업 회차 비례)</option>
-                </select>
-              </L>
-            )}
-          </>
-        )}
+        {f.payScheme === "INCENTIVE" && <IncentiveTermsFields value={f as any} set={set} />}
         {f.payScheme === "RATIO" && (
           <>
             <L label={ratioWorker ? "임금 비율 (%) — 수강료 입금액 중" : "위탁 비율 (%)"}><input type="number" step="0.1" className="input" value={f.ratioPercent} onChange={(e) => set("ratioPercent", e.target.value)} /></L>
