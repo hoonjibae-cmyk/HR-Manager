@@ -23,6 +23,7 @@ import {
 import { logActivity } from "./activity";
 import { withNonCompeteNonTax } from "./non-compete";
 import { employeesWithMonthTerms } from "./contracts";
+import { expandProbationPay, type MonthProbationPay, type ProbationPayContract } from "./probation-pay";
 import {
   monthPayDays,
   leaveDaysBetween,
@@ -121,8 +122,93 @@ export function prorationRatioFor(
 export interface MonthContractTerms {
   segs: WageSegment[];
   /** 이 달 이후에 시작하는(아직 발효 전) 계약의 최초 시작일 — 있으면 직원 카드가
-   *  미래 조건으로 선반영된 상태이므로, 이 달은 계약 스냅샷 조건을 써야 한다. */
+   *  미래 조건으로 선반영된 상태이므로, 이 달은 계약 스냅샷 조건을 써야 한다.
+   *  수습기간 급여가 있는 계약의 '수습 뒤 구간' 도 여기에 든다(수습이 이 달 뒤에 끝나는 경우). */
   futureStart: Date | null;
+  /**
+   * 이 달에 **수습기간 급여**로 정상 급여가 나간 날이 있으면 그 근거(lib/probation-pay.ts) — 명세서·급여 화면이
+   * '왜 계약의 원래 급여와 다른가' 를 적는다. 없는 달은 키가 없다.
+   */
+  probation?: MonthProbationPay;
+}
+
+/** 월중 구간을 내는 데 필요한 계약의 모양 (Prisma Contract 가 그대로 들어온다) */
+type SegContract = ProbationPayContract & {
+  positionAllow: number;
+  mealAllow: number;
+  carAllow: number;
+  nonCompetePay?: number | null;
+  nonCompeteRatio?: number | null;
+  ratioPercent: number | null;
+  ratioMinGuarantee?: number | null;
+};
+
+/**
+ * 한 직원의 그 달 계약 조건 구간 (순수 함수 — `wageSegmentsFor` 의 알맹이).
+ * `contracts` 는 그 직원의 DRAFT 가 아닌 계약 전부다. 재직일이 없는 달이나 계약이 없으면 null.
+ *
+ * **수습기간 급여가 따로 정해진 계약은 '수습 구간/수습 뒤 구간' 두 줄로 펴서 센다**(`expandProbationPay`) —
+ * 수습이 이 달 안에서 끝나면 월중 계약 변경과 똑같이 두 구간이 되어 역일수로 가중된다.
+ */
+export function monthContractTermsOf(
+  emp: { hireDate: Date; resignDate: Date | null },
+  contracts: SegContract[],
+  year: number,
+  month: number,
+  unpaid: UnpaidLeaveSpan[] = []
+): MonthContractTerms | null {
+  const all = expandProbationPay(contracts);
+  if (!all.length) return null;
+  const monthStart = new Date(Date.UTC(year, month - 1, 1));
+  const monthEnd = new Date(Date.UTC(year, month, 0));
+  // 이 달을 지배하는 계약(시작일 <= 말일)과 아직 발효 전(미래 시작) 계약 분리
+  const list = all.filter((c) => c.startDate <= monthEnd);
+  const future = all.find((c) => c.startDate > monthEnd) ?? null;
+
+  const winFrom = emp.hireDate > monthStart ? emp.hireDate : monthStart;
+  const winTo = emp.resignDate && emp.resignDate < monthEnd ? emp.resignDate : monthEnd;
+  if (winFrom > winTo) return null;
+
+  const segs: WageSegment[] = [];
+  let probation: MonthProbationPay | undefined;
+  for (let i = 0; i < list.length; i++) {
+    const c = list[i];
+    const governEnd =
+      i + 1 < list.length ? new Date(list[i + 1].startDate.getTime() - 86400000) : monthEnd;
+    const from = c.startDate > winFrom ? c.startDate : winFrom;
+    const to = governEnd < winTo ? governEnd : winTo;
+    if (from > to) continue;
+    const days =
+      Math.floor((to.getTime() - from.getTime()) / 86400000) + 1 - leaveDaysBetween(from, to, unpaid);
+    const onProbationPay = c.probationPay?.phase === "PROBATION";
+    segs.push({
+      days,
+      from: from.toISOString().slice(0, 10),
+      to: to.toISOString().slice(0, 10),
+      baseWage: c.baseWage,
+      positionAllow: c.positionAllow,
+      mealAllow: c.mealAllow,
+      carAllow: c.carAllow,
+      nonCompetePay: c.nonCompetePay ?? null,
+      nonCompeteRatio: c.nonCompeteRatio ?? null,
+      ratioPercent: c.ratioPercent,
+      ratioMinGuarantee: c.ratioMinGuarantee,
+      // 수습기간 급여 구간 — 있는 구간에만 키를 단다(없는 달의 구간은 예전 모양 그대로)
+      ...(onProbationPay ? { probation: true } : {}),
+    });
+    if (onProbationPay && days > 0 && c.probationPay)
+      probation = {
+        wage: c.probationPay.wage,
+        regular: c.probationPay.regular,
+        from: c.probationPay.from,
+        to: c.probationPay.to,
+        days: (probation?.days ?? 0) + days,
+        whole: false,
+      };
+  }
+  if (!segs.length && !future) return null;
+  if (probation) probation.whole = segs.every((s) => s.days <= 0 || s.probation === true);
+  return { segs, futureStart: future?.startDate ?? null, ...(probation ? { probation } : {}) };
 }
 
 export async function wageSegmentsFor(
@@ -133,8 +219,6 @@ export async function wageSegmentsFor(
 ): Promise<Map<number, MonthContractTerms>> {
   const result = new Map<number, MonthContractTerms>();
   if (!emps.length) return result;
-  const monthStart = new Date(Date.UTC(year, month - 1, 1));
-  const monthEnd = new Date(Date.UTC(year, month, 0));
   const unpaidMap =
     unpaid ??
     (await unpaidLeavesInMonth(
@@ -158,47 +242,8 @@ export async function wageSegmentsFor(
   }
 
   for (const emp of emps) {
-    const all = byEmp.get(emp.id) ?? [];
-    if (!all.length) continue;
-    // 이 달을 지배하는 계약(시작일 <= 말일)과 아직 발효 전(미래 시작) 계약 분리
-    const list = all.filter((c) => c.startDate <= monthEnd);
-    const future = all.find((c) => c.startDate > monthEnd) ?? null;
-
-    const winFrom = emp.hireDate > monthStart ? emp.hireDate : monthStart;
-    const winTo =
-      emp.resignDate && emp.resignDate < monthEnd ? emp.resignDate : monthEnd;
-    if (winFrom > winTo) continue;
-
-    const segs: WageSegment[] = [];
-    for (let i = 0; i < list.length; i++) {
-      const c = list[i];
-      const governEnd =
-        i + 1 < list.length
-          ? new Date(list[i + 1].startDate.getTime() - 86400000)
-          : monthEnd;
-      const from = c.startDate > winFrom ? c.startDate : winFrom;
-      const to = governEnd < winTo ? governEnd : winTo;
-      if (from > to) continue;
-      const days =
-        Math.floor((to.getTime() - from.getTime()) / 86400000) +
-        1 -
-        leaveDaysBetween(from, to, unpaidMap.get(emp.id) ?? []);
-      segs.push({
-        days,
-        from: from.toISOString().slice(0, 10),
-        to: to.toISOString().slice(0, 10),
-        baseWage: c.baseWage,
-        positionAllow: c.positionAllow,
-        mealAllow: c.mealAllow,
-        carAllow: c.carAllow,
-        nonCompetePay: c.nonCompetePay ?? null,
-        nonCompeteRatio: c.nonCompeteRatio ?? null,
-        ratioPercent: c.ratioPercent,
-        ratioMinGuarantee: c.ratioMinGuarantee,
-      });
-    }
-    if (segs.length || future)
-      result.set(emp.id, { segs, futureStart: future?.startDate ?? null });
+    const entry = monthContractTermsOf(emp, byEmp.get(emp.id) ?? [], year, month, unpaidMap.get(emp.id) ?? []);
+    if (entry) result.set(emp.id, entry);
   }
   return result;
 }
@@ -278,7 +323,8 @@ export async function incentiveRosterFor(employeeId: number, year: number, month
 /** 월중 계약변경 가중 결과 — 명세서 산출 근거 표시용 구조화 데이터 */
 export interface BlendInfo {
   totalDays: number;
-  segments: Array<{ days: number; baseWage: number }>;
+  /** `probation` 은 수습기간 급여 구간에만 붙는다 — 없는 구간·옛 기록은 키가 없다 */
+  segments: Array<{ days: number; baseWage: number; probation?: boolean }>;
   baseWage: number; // 가중평균 기본급(시급)
 }
 
@@ -331,19 +377,26 @@ export function applyMidMonthBlend(
     payInput.nonCompetePay = b.nonCompetePay || null;
     payInput.nonCompeteRatio = b.nonCompeteRatio;
     if (b.ratioPercent != null) payInput.ratioPercent = b.ratioPercent;
+    // 수습기간 급여 구간은 '수습' 이라고 적는다 — 계약이 바뀐 것이 아니라 수습이 끝나 원래 급여로 넘어간 달이다
     const segDesc = segs
-      .map((s) => `${s.days}일×${s.baseWage.toLocaleString()}원`)
+      .map((s) => `${s.probation ? "수습 " : ""}${s.days}일×${s.baseWage.toLocaleString()}원`)
       .join(" + ");
     // 급여가 나간 날이 있는 구간만 명세서에 적는다 — 무급휴직으로 0일이 된 구간이 「0일 × 400만원」으로
     // 찍히면 식만 어지럽다. 그런 구간을 빼고 하나만 남으면 가중이 아니라 그 조건 그대로라 근거를 남기지 않는다.
     const paid = segs.filter((s) => s.days > 0);
+    // 이 달의 구간 변화가 수습 종료 하나뿐인가 — 계약 갱신이 함께 낀 달은 예전 말(월중 계약변경)을 쓴다
+    const probationOnly = segs.length === 2 && segs[0].probation === true && !segs[1].probation;
     return {
-      note: `월중 계약변경 일할가중 적용: ${segDesc} → 기본급(시급) ${b.baseWage.toLocaleString()}원 (변경 전 기준 ${before.toLocaleString()}원)`,
+      note: `${probationOnly ? "수습 종료 일할가중 적용" : "월중 계약변경 일할가중 적용"}: ${segDesc} → 기본급(시급) ${b.baseWage.toLocaleString()}원 (변경 전 기준 ${before.toLocaleString()}원)`,
       info:
         paid.length >= 2
           ? {
               totalDays: paid.reduce((a, s) => a + s.days, 0),
-              segments: paid.map((s) => ({ days: s.days, baseWage: s.baseWage })),
+              segments: paid.map((s) => ({
+                days: s.days,
+                baseWage: s.baseWage,
+                ...(s.probation ? { probation: true } : {}),
+              })),
               baseWage: b.baseWage,
             }
           : null,
@@ -367,7 +420,9 @@ export function applyMidMonthBlend(
     const d = futureStart;
     const ymdStr = `${d.getUTCFullYear()}년 ${d.getUTCMonth() + 1}월 ${d.getUTCDate()}일`;
     return {
-      note: `변경 계약 발효 전 — 이 달은 기존 계약 조건(기본급 ${s.baseWage.toLocaleString()}원) 적용. 변경 계약(기본급 ${cardBase.toLocaleString()}원)은 ${ymdStr}부터 적용됩니다.`,
+      note: s.probation
+        ? `수습기간 급여 적용 — 이 달은 수습기간 급여(${s.baseWage.toLocaleString()}원)로 계산. 수습 종료 후 급여(${cardBase.toLocaleString()}원)는 ${ymdStr}부터 적용됩니다.`
+        : `변경 계약 발효 전 — 이 달은 기존 계약 조건(기본급 ${s.baseWage.toLocaleString()}원) 적용. 변경 계약(기본급 ${cardBase.toLocaleString()}원)은 ${ymdStr}부터 적용됩니다.`,
       info: null,
     };
   }
@@ -803,6 +858,9 @@ export async function runPayrollMonth(
         // 월중 계약변경 가중 내역
         baseApplied: payInput.baseWage,
         blend: blend?.info ?? null,
+        // 수습기간 급여 — 이 달에 수습 급여로 정상 급여가 나간 날이 있으면 그 근거(금액·기간·일수). 명세서·급여 화면·
+        // 세무 자료가 '왜 계약의 원래 급여와 다른가' 를 다시 짓지 않고 이 값을 적는다. 없는 달은 키가 없다.
+        ...(segMap.get(emp.id)?.probation ? { probation: segMap.get(emp.id)!.probation } : {}),
         // 포괄임금 약정시간 — 명세서에 '계약서 어느 항목이 얼마인지' 를 그대로 비추기 위함
         fixed:
           payInput.fixedOtHours || payInput.fixedNightHours

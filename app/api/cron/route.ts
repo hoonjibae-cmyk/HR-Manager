@@ -105,7 +105,11 @@ async function handle(req: Request) {
           actor: "CRON",
           employeeId: f.id,
           target: f.name,
-          summary: `${f.name} — 발효된 계약 조건을 직원 카드에 반영 (${f.fields.join(", ")})`,
+          // 수습기간 급여가 따로 정해진 계약은 수습이 끝난 다음 날 카드가 원래 급여로 넘어간다 — 계약이 새로 발효된
+          // 것이 아니므로 그렇게 적는다(lib/probation-pay.ts)
+          summary: f.probationEnded
+            ? `${f.name} — 수습 종료(${f.probationEnded}) — 수습이 끝난 뒤의 급여를 직원 카드에 반영 (${f.fields.join(", ")})`
+            : `${f.name} — 발효된 계약 조건을 직원 카드에 반영 (${f.fields.join(", ")})`,
           meta: f,
         });
       }

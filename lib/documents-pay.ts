@@ -21,6 +21,7 @@ import {
   LEAVE_WORKDAY_PAYSLIP_NOTE,
   LEAVE_KIND_LABEL,
 } from "./unpaid-leave";
+import { readProbationMeta } from "./probation-pay";
 import {
   summarizeIncentive,
   summarizeRevenueShare,
@@ -459,13 +460,24 @@ export function payslipHtml(args: {
   const hasPaidLeave = !!unpaid?.spans.some((sp) => sp.kind);
   const leaveWord = leaveWordOf(unpaid);
 
+  // 수습기간 급여 — **이 달 산정에 남긴 근거**(breakdown.probation. 지금의 계약을 다시 읽지 않는다).
+  // 수습기간의 급여를 원래 급여와 다르게 정한 계약만 있다(lib/probation-pay.ts) — 없는 달은 아래가 예전 그대로다.
+  const probation = readProbationMeta(bd);
+  // 이 달의 가중이 '수습이 끝나 원래 급여로 넘어간 것' 하나뿐인가 — 그때는 계약이 바뀐 것이 아니므로 그렇게 적는다
+  const probationBlend =
+    !!blend && blend.segments.length === 2 && blend.segments[0].probation === true && !blend.segments[1].probation;
+
   const basisLines: string[] = [];
   if (blend && p.payScheme !== "RATIO") {
     const segTxt = blend.segments
-      .map((s: any) => `${s.days}일 × ${won(s.baseWage)}원`)
+      .map((s: any) => `${s.probation ? "수습 " : ""}${s.days}일 × ${won(s.baseWage)}원`)
       .join(" &nbsp;+&nbsp; ");
     basisLines.push(
-      `<b>월중 계약 변경</b> — 적용 ${isHourly ? "시급" : "월 기본급"}(역일수 가중평균): ( ${segTxt} ) ÷ ${blend.totalDays}일 = <b>${won(blend.baseWage)}원</b>` +
+      `<b>${probationBlend ? "수습 종료에 따른 급여 변경" : "월중 계약 변경"}</b> — 적용 ${isHourly ? "시급" : "월 기본급"}(역일수 가중평균): ( ${segTxt} ) ÷ ${blend.totalDays}일 = <b>${won(blend.baseWage)}원</b>` +
+        // 수습이 언제 끝났는지 — 그 날까지가 수습기간 급여다(근로계약서 제4조)
+        (probationBlend && probation
+          ? ` <span class="muted">(근로계약서 제4조 — 수습기간 ${esc(probation.to)} 까지 수습기간 급여, 그 다음 날부터 원래 급여)</span>`
+          : "") +
         // 무급휴직이 낀 달의 일수는 '급여가 지급된 날' 이다 — 그 말이 없으면 구간 일수의 합이 왜 한 달이 아닌지 알 수 없다
         (unpaid
           ? ` <span class="muted">(${
@@ -483,6 +495,17 @@ export function payslipHtml(args: {
         `<b>월중 계약 변경</b> — ${esc(String(legacy).replace(/^월중 계약변경 일할가중 적용:\s*/, ""))}`
       );
     }
+  }
+  // 수습기간 급여로 산정한 달 — 이 달의 지급액이 왜 계약의 원래 급여보다 적은지를 명세서만 보고 알 수 있어야 한다.
+  // 수습이 이 달 안에서 끝난 달은 위의 가중 줄이 이미 적었다.
+  if (probation && !probationBlend && p.payScheme !== "RATIO") {
+    basisLines.push(
+      `<b>수습기간 급여</b> — 근로계약서 제4조에 따라 수습기간(${esc(probation.from)} ~ ${esc(probation.to)}) 중에는 ${
+        isHourly ? "시급" : "월 급여총액"
+      } <b>${won(probation.wage)}원</b>을 적용합니다 <span class="muted">(수습이 끝난 다음 날부터 ${won(
+        probation.regular
+      )}원)</span>.`
+    );
   }
   // 포괄임금(고정OT) — 연장·야간수당 중 얼마가 계약상 약정분인지 밝힌다.
   const fx = bd?.fixed;

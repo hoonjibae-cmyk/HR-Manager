@@ -4,6 +4,7 @@ import { prisma } from "@/lib/db";
 import { unpaidFlagsFor } from "@/lib/unpaid-leave-service";
 import { payslipHoldsFor } from "@/lib/payslip-hold-service";
 import { formatKst } from "@/lib/schedule-time";
+import { readProbationMeta } from "@/lib/probation-pay";
 
 export const dynamic = "force-dynamic";
 
@@ -63,6 +64,8 @@ export async function GET(req: Request) {
     recs.map((r) => ({
       ...r,
       headcount: headcountOf(r.breakdown),
+      // 수습기간 급여로 산정한 달의 근거 — 산정 때 기록에 남긴 값(지금의 계약을 다시 읽지 않는다)
+      probation: readProbationMeta(r.breakdown),
       unpaid: flags.get(r.id) ?? null,
       studentCardReview: reviews.get(r.employeeId) ?? null,
       sendHold: holdOf(r),

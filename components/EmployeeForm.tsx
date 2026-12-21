@@ -39,6 +39,9 @@ import {
   INSURED_MONTHLY_REQUIRED_MESSAGE,
 } from "@/lib/insured-wage";
 import { contractorOnTermsChange, contractorIncomeType, defaultsToServiceContract } from "@/lib/service-contract";
+import { PROBATION_MONTHS, probationTimeline } from "@/lib/probation";
+import { probationWageApplies, probationWageError } from "@/lib/probation-pay";
+import ProbationPayField from "./ProbationPayField";
 
 const DAYS: ScheduleDay["day"][] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
@@ -129,6 +132,10 @@ export default function EmployeeForm({
     // 조교팀 시급제는 위탁이 기본값이다(위탁용역업무계약 — v1.76.0). contractorAuto = 지금 값이 기본값인가
     isContractor: false,
     contractorAuto: true,
+    // 초기 계약의 수습 조항(기본 포함)과 수습기간 급여 — 수습기간의 급여를 원래 급여와 다르게 정한 계약만 켠다
+    isProbation: true,
+    probationPayOn: false,
+    probationWage: "",
   });
   const [schedule, setSchedule] = useState<ScheduleDay[]>(
     initial?.schedule ? JSON.parse(initial.schedule) : defaultSchedule()
@@ -175,6 +182,24 @@ export default function EmployeeForm({
   const ncrFrac = f.nonCompeteRatio === "" ? null : Number(f.nonCompeteRatio) / 100;
   const ncMissing =
     (ncRequired && !(Number(f.nonCompetePay) > 0)) || (ncrRequired && !(ncrFrac && ncrFrac > 0));
+
+  // 초기 계약의 수습 — 위탁 계약에는 없다(서버도 끈다). 수습기간 급여는 수습이 있는 월급제·인센티브·시급제
+  // 근로계약만이고, 검사·미리보기는 수습기간에도 그대로인 조건(식대·보상금)을 함께 본다(서버와 같은 함수)
+  const probationOn = !editing && !!f.isProbation && !contractorNow;
+  const probation = probationOn && f.hireDate ? probationTimeline(f.hireDate, PROBATION_MONTHS) : null;
+  const pwApplies =
+    !editing &&
+    probationWageApplies({
+      payScheme: f.payScheme,
+      isContractor: contractorNow,
+      ratioEmployee: ratioWorker,
+      isProbation: probationOn,
+    });
+  const pwTerms = {
+    payScheme: f.payScheme,
+    ...ncTerms,
+    nonCompetePay: ncApplies && f.nonCompetePay !== "" ? Number(f.nonCompetePay) : null,
+  };
 
   // 4대보험 기준 시급 — 초기 계약이 **조교팀**의 3.3% 시급제 근로계약이면 넣는다(필수 — 서버도 다시 막는다).
   // 다른 부서는 3.3% 시급제여도 칸이 나오지 않는다.
@@ -225,6 +250,12 @@ export default function EmployeeForm({
       if (imErr) return setErr(imErr);
     }
     if (imMissing && !f.skipInsuredWage) return setErr(INSURED_MONTHLY_REQUIRED_MESSAGE);
+    if (pwApplies && f.probationPayOn) {
+      if (f.probationWage === "")
+        return setErr("수습기간 급여를 넣어 주세요 — 수습기간에도 같은 급여면 「다르게 정함」 체크를 끄세요.");
+      const pwErr = probationWageError(pwTerms, f.probationWage);
+      if (pwErr) return setErr(pwErr);
+    }
     setSaving(true);
     // 보수조건은 계약이 정한다 — 수정 모드에서는 인적사항만 보낸다
     const {
@@ -232,6 +263,7 @@ export default function EmployeeForm({
       incThreshold, incPerStudent, ratioPercent, payScheme, incomeType, contractEnd,
       nonCompetePay, nonCompeteRatio, skipNonCompete, ratioEmployee, ratioWageCap,
       insuredHourlyWage, insuredMonthlyWage, skipInsuredWage, incomeAuto, isContractor, contractorAuto,
+      isProbation, probationPayOn, probationWage,
       ...personal
     } = f;
     // 칸이 보이지 않는데 값이 남아 있을 수 있다(등록 화면에서 넣었다가 계약 형태를 바꾼 경우) — 보이지 않는 계좌를 저장하지 않는다
@@ -271,6 +303,9 @@ export default function EmployeeForm({
           // 교수부의 3.3% 월급제·인센티브 초기 계약만 — 대상이 아니면 보내지 않는다(서버도 지운다)
           insuredMonthlyWage: imApplies && f.insuredMonthlyWage !== "" ? Number(f.insuredMonthlyWage) : null,
           skipInsuredWage: iwMissing || imMissing ? !!f.skipInsuredWage : false,
+          // 초기 계약의 수습 조항 — 위탁이면 없다(서버도 끈다). 수습기간 급여는 켜고 금액을 넣은 때만
+          isProbation: probationOn,
+          probationWage: pwApplies && f.probationPayOn && f.probationWage !== "" ? Number(f.probationWage) : null,
           schedule: JSON.stringify(schedule),
           createContract: true,
         };
@@ -657,6 +692,61 @@ export default function EmployeeForm({
               onMeal={(v) => set("mealAllow", v)}
               onCar={(v) => set("carAllow", v)}
             />
+          </div>
+        )}
+        {/* 초기 계약의 수습 — 위탁 계약에는 수습 조항이 없다. 수습기간의 급여를 원래 급여와 다르게 정했으면 여기서 적는다 */}
+        {!contractorNow && (
+          <div className="mt-4 space-y-2">
+            <label className="flex items-start gap-2 text-sm cursor-pointer">
+              <input
+                type="checkbox"
+                className="w-4 h-4 mt-0.5"
+                checked={!!f.isProbation}
+                onChange={(e) =>
+                  setF((p: any) => ({
+                    ...p,
+                    isProbation: e.target.checked,
+                    ...(e.target.checked ? {} : { probationPayOn: false, probationWage: "" }),
+                  }))
+                }
+              />
+              <span className="break-keep">
+                수습기간 {PROBATION_MONTHS}개월 조항 포함{" "}
+                <span className="text-slate-400 text-xs">(초기 계약 — 끄면 계약서에 수습 조항이 들어가지 않습니다)</span>
+              </span>
+            </label>
+            {probationOn && (
+              <p className="text-xs text-slate-500 ml-6 break-keep">
+                {probation ? (
+                  <>
+                    수습 종료 <b className="tnum whitespace-nowrap">{probation.endYmd}</b>
+                    {probation.noticeByYmd && (
+                      <>
+                        {" · "}본채용을 하지 않으려면{" "}
+                        <b className="tnum whitespace-nowrap text-amber-700">{probation.noticeByYmd}</b> 까지 서면 통지
+                      </>
+                    )}
+                  </>
+                ) : (
+                  "입사일자를 넣으면 수습 종료일이 표시됩니다."
+                )}
+              </p>
+            )}
+            {pwApplies && (
+              <ProbationPayField
+                on={!!f.probationPayOn}
+                onToggle={(v) => setF((p: any) => ({ ...p, probationPayOn: v, ...(v ? {} : { probationWage: "" }) }))}
+                value={f.probationWage}
+                onChange={(v) => set("probationWage", v)}
+                terms={pwTerms}
+                endYmd={probation?.endYmd ?? null}
+              />
+            )}
+            {probationOn && f.payScheme === "RATIO" && (
+              <p className="text-[11px] text-slate-400 ml-6 break-keep">
+                완전비율제는 매출 × 비율로 정해져 수습기간 급여를 따로 적는 칸이 없습니다.
+              </p>
+            )}
           </div>
         )}
         {iwApplies && (

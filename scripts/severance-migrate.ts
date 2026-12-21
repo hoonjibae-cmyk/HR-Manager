@@ -21,6 +21,7 @@ import { prisma } from "../lib/db";
 import { parseSchedule, isContractorContract, PAY_SCHEME_LABEL } from "../lib/constants";
 import { computeWeeklyHours, leaveWageBasis } from "../lib/payroll";
 import { governingContract, paySchemeOfTemplate } from "../lib/contracts";
+import { expandProbationPay } from "../lib/probation-pay";
 import {
   estimateContractBase,
   severanceVerdict,
@@ -174,7 +175,9 @@ async function main() {
       const prorate = pay.ratio;
 
       // **그 달을 지배한 계약**의 보수조건으로 추산한다 (계약이 진실 — 직원 카드는 거울일 뿐)
-      const c = governingContract(e.contracts, monthEnd(y, m));
+      // 수습기간 급여가 따로 정해진 계약은 '수습 구간/수습 뒤 구간' 으로 펴서 읽는다 — 수습 중인 달은 수습 급여로
+      // 추산한다(급여 산정과 같은 규칙). 수습이 월중에 끝나는 달은 말일 조건(원래 급여)으로 본다(월중 계약 변경과 같은 어림).
+      const c = governingContract(expandProbationPay(e.contracts), monthEnd(y, m));
       const terms = c
         ? {
             // 계약이 진실 — 모르는 종류(촉탁·단기 등)면 직원 카드로 물러난다

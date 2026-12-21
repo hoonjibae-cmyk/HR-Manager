@@ -7,6 +7,7 @@ import { isAuthed } from "@/lib/auth";
 import { templateKeyOf, normalizeContractTimeline, refreshEmployeeCard } from "@/lib/contracts";
 import { parseSchedule } from "@/lib/constants";
 import { parseProbationMonths, PROBATION_MONTHS } from "@/lib/probation";
+import { resolveProbationWage } from "@/lib/probation-pay";
 import { normalizeRatioTerms } from "@/lib/ratio-employee";
 import {
   resolveInsuredWage,
@@ -159,6 +160,16 @@ export async function POST(req: Request) {
   // 수습 개월 — 화면은 보내지 않아 현행 기본값(3개월)이 들어간다. API 를 직접 부른 값만 거른다
   const probation = parseProbationMonths(body.probationMonths, PROBATION_MONTHS);
   if (probation.error) return NextResponse.json({ error: probation.error }, { status: 400 });
+  // 수습 조항과 **수습기간 급여**(v1.83.0) — 수습기간의 급여를 원래 급여와 다르게 정한 계약만 금액을 적는다.
+  // 위탁 계약에는 수습이 없다. 새 계약은 앞 계약의 수습기간 급여를 잇지 않는다(수습은 그 계약에 딸린 것이다).
+  const isProbation = contractorProbation(isContractor, !!body.isProbation);
+  const pw = resolveProbationWage({
+    raw: body.probationWage ?? null,
+    fallback: null,
+    shape: { payScheme, isContractor, ratioEmployee, isProbation },
+    terms: { payScheme, ...wage, nonCompetePay: nc.value, schedule: parseSchedule(emp.schedule) },
+  });
+  if (pw.error) return NextResponse.json({ error: pw.error }, { status: 400 });
   const ncrRequired = nonCompeteRatioRequired({ payScheme, ratioEmployee }, emp.department);
   const missing = (ncRequired && !nc.value) || (ncrRequired && !ncr.value);
   const skipNonCompete = missing && body.skipNonCompete === true;
@@ -225,8 +236,9 @@ export async function POST(req: Request) {
         startDate,
         endDate,
         // 위탁 계약에는 수습이 없다(위탁계약서에 조항이 없고 수습 종료 알림도 위탁을 뺀다)
-        isProbation: contractorProbation(isContractor, !!body.isProbation),
+        isProbation,
         probationMonths: probation.value,
+        probationWage: pw.value,
         baseWage: wage.baseWage,
         positionAllow: wage.positionAllow,
         mealAllow: wage.mealAllow,
@@ -281,6 +293,9 @@ export async function POST(req: Request) {
         `${emp.name}의 신규 계약을 작성했습니다 (${body.startDate} 시작).` +
         (nc.value ? ` 경업금지 보상금 월 ${nc.value.toLocaleString()}원.` : "") +
         (ncr.value ? ` 경업금지 보상금 매출의 ${ratioPctLabel(ncr.value)}.` : "") +
+        (pw.value
+          ? ` 수습기간 급여 ${pw.value.toLocaleString()}원(원래 ${wage.baseWage.toLocaleString()}원 · ${probation.value}개월).`
+          : "") +
         (ratioEmployee
           ? ` 비율제 근로계약(4대보험)${
               ratio.ratioWageCap ? ` · 근로소득 상한 월 ${ratio.ratioWageCap.toLocaleString()}원(초과분 별도 사업장 사업소득)` : ""

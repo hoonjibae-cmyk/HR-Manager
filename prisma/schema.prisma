@@ -319,6 +319,13 @@ model Contract {
   isProbation      Boolean   @default(true)
   probationMonths  Int       @default(3) // 수습기간(개월) — 2026-11 부터 신규 3개월(옛 계약 2개월은 저장값 그대로). 앱 기본값은 lib/probation.ts PROBATION_MONTHS
   probationEndDate DateTime?
+  /// 수습기간 급여(원) — 수습기간의 급여를 원래 급여(`baseWage`)와 **다르게 정한 계약만**(v1.83.0). `baseWage` 의 짝이라
+  /// 같은 기준이다: 월급제·월급+인센티브 = 월 급여 총액(식대·차량유지비·경업금지 보상금 포함, 직책수당 제외), 시급제 = 시급.
+  /// null 이면 수습기간에도 같은 급여(예전 그대로). 값이 있으면 근로계약서 제1조·제4조에 수습기간 급여가 찍히고,
+  /// 급여는 계약 시작일부터 수습 마지막 날(민법 §160)까지 이 금액으로, 그 다음 날부터 `baseWage` 로 산정한다
+  /// (월중이면 역일수 가중 — 계약을 '수습 구간/수습 뒤 구간' 으로 펴서 읽는다. lib/probation-pay.ts).
+  /// 수습이 없는 계약·위탁·완전비율제에는 두지 않는다(저장할 때 지운다).
+  probationWage    Int?
 
   // 계약 시점 보수 스냅샷 (직원 카드는 이 값을 비추는 거울일 뿐 — lib/contracts.ts)
   incomeType        String? // EMPLOYEE(4대보험) | FREELANCE(사업소득 3.3%)

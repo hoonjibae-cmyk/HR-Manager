@@ -191,6 +191,8 @@ export function contractToDoc(ct: any): DocContract {
     endDate: ct.endDate,
     isProbation: ct.isProbation,
     probationMonths: ct.probationMonths,
+    // 수습기간 급여 — 있으면 근로계약서 제1조·제4조에 찍힌다(lib/probation-pay.ts)
+    probationWage: ct.probationWage ?? null,
     baseWage: ct.baseWage,
     positionAllow: ct.positionAllow,
     mealAllow: ct.mealAllow,

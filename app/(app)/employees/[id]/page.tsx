@@ -46,6 +46,7 @@ import {
   bizIncomeFinalBlock,
   BIZ_INCOME_CONFIRM_NOTE,
 } from "@/lib/insured-wage";
+import { probationPayOf, probationPayOn } from "@/lib/probation-pay";
 
 export const dynamic = "force-dynamic";
 
@@ -111,6 +112,12 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
   // 직원 목록과 같은 규칙이다(`displayContract` — 표시 전용). 입사 전에는 카드가 계약을 따라가지 않아
   // (지배 계약이 없으면 카드를 고치지 않는다) 카드 값을 그대로 보이면 계약을 고쳐도 옛 조건이 남는다.
   const shown = displayContract(emp.contracts, now).contract;
+  // 수습기간 급여 — 수습기간의 급여를 원래 급여와 다르게 정한 계약만(lib/probation-pay.ts). 보수 카드가 그 금액과
+  // 기간을 함께 보여 주고, 오늘이 수습 중이면 '적용 중' 이라고 적는다(급여 산정·직원 카드가 그 금액을 쓴다).
+  const shownProbationPay = shown ? probationPayOf(shown) : null;
+  const shownProbationNow = shown ? probationPayOn(shown, todayYmd) : null;
+  // 지금 지배 계약의 수습기간 급여 — 갱신 계약 폼의 기본 급여를 정할 때 쓴다(카드가 수습 급여를 비추고 있을 수 있다)
+  const govProbationPay = gov ? probationPayOf(gov) : null;
   const issues = contractIssues(emp, emp.contracts, now);
   const terms = shown
     ? {
@@ -387,6 +394,26 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
                   {wonUnit(terms.baseWage)}
                 </Row>
               )}
+              {/* 수습기간 급여 — 수습기간에는 위 금액이 아니라 이 금액으로 산정한다. 오늘이 수습 중이면 그렇게 적는다 */}
+              {shownProbationPay && terms.payScheme !== "RATIO" && (
+                <>
+                  <Row k="└ 수습기간 급여">
+                    <span className={shownProbationNow ? "font-semibold text-sky-700 whitespace-nowrap" : "text-slate-500 whitespace-nowrap"}>
+                      {wonUnit(shownProbationPay.wage)}
+                    </span>
+                    {shownProbationNow && <span className="pill bg-sky-50 text-sky-700 ml-1 whitespace-nowrap">적용 중</span>}
+                  </Row>
+                  {/* 설명은 줄 밖에 둔다 — 값 칸에 넣으면 라벨이 꺾인다('└ 수습기간 / 급여' 로 갈렸다) */}
+                  <div className="text-[11px] text-slate-400 text-right -mt-1 tnum break-keep">
+                    {shownProbationPay.from} ~ {shownProbationPay.to}
+                    {shownProbationNow
+                      ? " · 그 다음 날부터 원래 급여로 산정"
+                      : shownProbationPay.to < todayYmd
+                        ? " · 수습 종료 — 지금은 원래 급여"
+                        : " · 수습기간에는 이 금액으로 산정"}
+                  </div>
+                </>
+              )}
               {insuredMonthlyOn && (
                 <>
                   <Row k="└ 4대보험 기준">
@@ -641,7 +668,9 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
                   id: emp.id,
                   incomeType: emp.incomeType,
                   payScheme: emp.payScheme,
-                  baseWage: emp.baseWage,
+                  // 수습기간 급여가 따로 정해진 계약이면 카드는 수습 중에 수습 급여를 비춘다 — 갱신 계약의 기본값은
+                  // 그 계약의 **원래 급여**여야 한다(수습 급여가 새 계약의 급여로 이어지지 않게)
+                  baseWage: govProbationPay && gov ? gov.baseWage : emp.baseWage,
                   positionAllow: emp.positionAllow,
                   mealAllow: emp.mealAllow,
                   carAllow: emp.carAllow,
@@ -743,6 +772,11 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
                     {c.templateKey === "RATIO"
                       ? `${c.ratioEmployee ? "비율급" : "위탁"} ${((c.ratioPercent ?? 0) * 100).toFixed(1)}%`
                       : `${wonUnit(c.baseWage)}`}
+                    {/* 수습기간 급여가 따로 정해진 계약 — 수습기간에는 이 금액이다 */}
+                    {(() => {
+                      const pp = probationPayOf(c);
+                      return pp ? ` · 수습기간 ${wonUnit(pp.wage)}` : "";
+                    })()}
                     {c.templateKey === "RATIO" && c.ratioEmployee && c.ratioWageCap
                       ? ` · 근로소득 상한 ${wonUnit(c.ratioWageCap)}`
                       : ""}
@@ -826,6 +860,7 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
                         endDate: c.endDate ? c.endDate.toISOString().slice(0, 10) : "",
                         isProbation: c.isProbation,
                         probationMonths: c.probationMonths,
+                        probationWage: c.probationWage ?? null,
                         isContractor: (c as any).isContractor ?? false,
                         payScheme: paySchemeOf(c.templateKey),
                         incomeType: c.incomeType ?? emp.incomeType,

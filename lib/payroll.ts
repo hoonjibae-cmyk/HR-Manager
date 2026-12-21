@@ -135,6 +135,11 @@ export interface WageSegment {
   nonCompeteRatio?: number | null;
   ratioPercent?: number | null;
   ratioMinGuarantee?: number | null;
+  /**
+   * 수습기간 급여 구간인가(lib/probation-pay.ts) — 표기용. 가중 계산은 다른 구간과 똑같이 한다.
+   * 수습기간 급여가 없는 계약의 구간에는 키가 없다.
+   */
+  probation?: boolean;
 }
 
 export interface BlendedWage {

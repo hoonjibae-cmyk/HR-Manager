@@ -9,6 +9,7 @@
 
 import { prisma } from "./db";
 import { isContractorContract } from "./constants";
+import { expandProbationPay } from "./probation-pay";
 
 /** 계약서에 스냅샷으로 남는 보수조건 */
 export const CONTRACT_TERM_FIELDS = [
@@ -144,6 +145,10 @@ export interface ContractLike {
   ratioEmployee?: boolean | null;
   /** 근로소득 상한(월) — 비율제 근로계약만 */
   ratioWageCap?: number | null;
+  /** 수습 조항·개월·수습기간 급여 — 보수조건을 날짜로 읽을 때 수습 구간을 가른다(lib/probation-pay.ts) */
+  isProbation?: boolean | null;
+  probationMonths?: number | null;
+  probationWage?: number | null;
 }
 
 const DAY = 86400000;
@@ -402,8 +407,10 @@ export async function employeesWithMonthTerms<
     arr.push(c);
     byEmp.set(c.employeeId, arr);
   }
+  // 수습기간 급여가 따로 정해진 계약은 '수습 구간/수습 뒤 구간' 으로 펴서 읽는다 — 수습 중인 달은 수습 급여,
+  // 끝난 뒤는 원래 급여가 그 달 조건이 된다(월중에 끝나는 달의 가중은 wageSegmentsFor 가 같은 목록으로 한다).
   return emps.map((e) =>
-    withContractTerms(e, (byEmp.get(e.id) ?? []) as any, monthTermsDate(e, year, month))
+    withContractTerms(e, expandProbationPay((byEmp.get(e.id) ?? []) as any) as any, monthTermsDate(e, year, month))
   );
 }
 
@@ -423,15 +430,24 @@ export async function refreshStaleEmployeeCards(asOf: Date = new Date()) {
       },
     },
   });
-  const fixed: Array<{ id: number; name: string; fields: string[] }> = [];
+  const fixed: Array<{ id: number; name: string; fields: string[]; probationEnded?: string }> = [];
   for (const e of emps) {
-    const gov = governingContract(e.contracts, asOf);
+    // 수습기간 급여가 있는 계약은 펴서 읽는다 — 카드는 수습 중에는 수습 급여를, 끝난 다음 날부터 원래 급여를 비춘다
+    const gov = governingContract(expandProbationPay(e.contracts), asOf);
     if (!gov) continue;
     const want = mirrorFromContract(gov as ContractLike);
     const diff = Object.keys(want).filter((k) => (e as any)[k] !== want[k]);
     if (!diff.length) continue;
     await prisma.employee.update({ where: { id: e.id }, data: want });
-    fixed.push({ id: e.id, name: e.name, fields: diff });
+    fixed.push({
+      id: e.id,
+      name: e.name,
+      fields: diff,
+      // 수습이 끝나 원래 급여로 넘어간 것인가 — 작업 이력이 '계약 발효' 가 아니라 그렇게 적는다
+      ...(gov.probationPay?.phase === "AFTER" && diff.includes("baseWage")
+        ? { probationEnded: gov.probationPay.endYmd }
+        : {}),
+    });
   }
   return { fixed };
 }
@@ -446,7 +462,8 @@ export async function refreshEmployeeCard(employeeId: number, asOf: Date = new D
     where: { employeeId, status: { not: "DRAFT" } },
     orderBy: [{ startDate: "asc" }, { id: "asc" }],
   });
-  const gov = governingContract(contracts, asOf);
+  // 수습기간 급여가 있는 계약은 펴서 읽는다(refreshStaleEmployeeCards 와 같은 규칙) — 수습 중이면 카드는 수습 급여다
+  const gov = governingContract(expandProbationPay(contracts), asOf);
   if (!gov) return { updated: false as const };
   await prisma.employee.update({
     where: { id: employeeId },

@@ -15,6 +15,7 @@ import {
 import { parseSchedule } from "@/lib/constants";
 import { resolveNonCompetePay, resolveNonCompeteRatio } from "@/lib/non-compete";
 import { parseProbationMonths } from "@/lib/probation";
+import { resolveProbationWage } from "@/lib/probation-pay";
 import { normalizeRatioTerms } from "@/lib/ratio-employee";
 import { resolveInsuredWage, resolveInsuredMonthly } from "@/lib/insured-wage";
 import { contractorIncomeType, contractorProbation } from "@/lib/service-contract";
@@ -206,6 +207,32 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     });
     if (im.error) return NextResponse.json({ error: im.error }, { status: 400 });
     if (im.value !== (cur.insuredMonthlyWage ?? null)) data.insuredMonthlyWage = im.value;
+    // 수습기간 급여(v1.83.0) — 고친 뒤의 조건으로 다시 본다. 안 보내면 저장값을 잇고, 수습을 끄거나 위탁·완전비율제로
+    // 바꾸면 남은 값을 지운다. 원래 급여만 고쳐 둘이 같아지거나 떼고 남는 기본급이 없어져도 거른다(같은 함수).
+    const pw = resolveProbationWage({
+      raw: "probationWage" in body ? body.probationWage : undefined,
+      fallback: cur.probationWage,
+      shape: {
+        payScheme: scheme,
+        isContractor: ratio.isContractor,
+        ratioEmployee: ratio.ratioEmployee,
+        isProbation: data.isProbation ?? cur.isProbation,
+      },
+      terms: {
+        payScheme: scheme,
+        baseWage: merged.baseWage,
+        positionAllow: merged.positionAllow,
+        mealAllow: merged.mealAllow,
+        carAllow: merged.carAllow,
+        nonCompetePay: nc.value,
+        fixedBaseHours: merged.fixedBaseHours,
+        fixedOtHours: merged.fixedOtHours,
+        fixedNightHours: merged.fixedNightHours,
+        schedule: parseSchedule(owner?.schedule ?? "[]"),
+      },
+    });
+    if (pw.error) return NextResponse.json({ error: pw.error }, { status: 400 });
+    if (pw.value !== (cur.probationWage ?? null)) data.probationWage = pw.value;
   }
 
   try {

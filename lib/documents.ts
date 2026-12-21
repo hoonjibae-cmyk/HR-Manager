@@ -22,6 +22,7 @@ import {
   type BizIncomeConfirmVariant,
 } from "./insured-wage";
 import { serviceContractApplies, serviceDutyOf, SERVICE_CONTRACT_TITLE } from "./service-contract";
+import { probationPayOf } from "./probation-pay";
 
 /**
  * 부서가 정하는 서류 정책 — 어떤 서류를 발급할지.
@@ -105,6 +106,13 @@ export interface DocContract {
   endDate?: Date | null;
   isProbation: boolean;
   probationMonths: number;
+  /**
+   * 수습기간 급여 — 수습기간의 급여를 원래 급여와 **다르게 정한 계약만**(v1.83.0. lib/probation-pay.ts).
+   * 월급제·월급+인센티브는 월 급여 총액(`baseWage` 와 같은 기준), 시급제는 시급. 값이 있으면 제1조의 「수습기간 중
+   * 급여는 100% 지급한다」가 「제4조에서 따로 정한다」로 바뀌고 제4조 ① 아래에 수습기간 급여가 찍힌다.
+   * 없으면(또는 수습이 없는 계약·위탁·비율급이면) 계약서는 예전과 한 글자도 다르지 않다.
+   */
+  probationWage?: number | null;
   baseWage: number;
   positionAllow: number;
   mealAllow: number;
@@ -424,10 +432,37 @@ export function contractHtml(args: {
         `"을"이 사직하고자 할 경우 사직하고자 하는 날의 <b>${resignDays}일 이전</b>에 사직서를 제출하고, 후임자를 선임할 때까지 업무의 인수인계를 비롯하여 성실히 근로한다.`,
       ];
 
+  // 수습기간 급여 — 수습기간의 급여를 원래 급여와 **다르게 정한 계약만**(v1.83.0 — 「수습기간에 급여가 원래 급여와
+  // 다른 조건으로 계약한 경우를 초기계약서에 반영」). 급여 산정과 **같은 함수**로 읽는다(`probationPayOf` — 수습이 없는
+  // 계약·위탁·비율급에 남은 값은 쓰지 않는다). 값이 없으면 아래 문구가 모두 예전 그대로다(테스트로 못박음).
+  //  · 제1조: 「(수습기간 중 급여는 100% 지급한다.)」 → 「(수습기간 중의 급여는 제4조에서 따로 정한다.)」
+  //  · 제4조 ①: 수습기간·수습기간 급여와 그 구성항목(근로기준법 §17 — 임금의 구성항목·계산방법 서면 명시),
+  //    수습이 끝난 다음 날부터 원래 급여를 적용한다는 것과 일할 계산. **① 에 딸린 문단**으로 둔다 — 항을 늘리면
+  //    ②~ 의 번호가 밀려 값이 없는 계약서까지 손대게 된다(4대보험 기준 금액과 같은 방식).
+  const probationPay = ratioWorker
+    ? null
+    : probationPayOf({
+        startDate: ct.startDate,
+        endDate: ct.endDate ?? null,
+        templateKey: ct.templateKey,
+        baseWage: ct.baseWage,
+        isContractor: ct.isContractor ?? e.isContractor,
+        ratioEmployee: ct.ratioEmployee ?? e.ratioEmployee,
+        isProbation: ct.isProbation,
+        probationMonths: ct.probationMonths,
+        probationWage: ct.probationWage ?? null,
+      });
+  // 수습기간 — 제1조의 「최초 근로 개시일로부터 N개월」을 날짜로 적는다(계약 시작일 ~ 수습 마지막 날, 민법 §160)
+  const probationSpan = probationPay
+    ? `<b>${ymdKo(ct.startDate)} ~ ${ymdKo(new Date(`${probationPay.endYmd}T00:00:00.000Z`))}</b>`
+    : "";
+
   // 수습 조항 — 신규 계약서에만 포함(갱신 계약은 isProbation=false 로 제외)
   if (ct.isProbation) {
     art1.push(
-      `최초 근로 개시일로부터 <b>${ct.probationMonths}개월간</b> 수습기간으로 하며, 수습기간 중 업무 적격성을 판단하여 부족하다고 판단되면 계약을 해지할 수 있다. (수습기간 중 급여는 100% 지급한다.)`
+      `최초 근로 개시일로부터 <b>${ct.probationMonths}개월간</b> 수습기간으로 하며, 수습기간 중 업무 적격성을 판단하여 부족하다고 판단되면 계약을 해지할 수 있다. ${
+        probationPay ? "(수습기간 중의 급여는 제4조에서 따로 정한다.)" : "(수습기간 중 급여는 100% 지급한다.)"
+      }`
     );
   }
 
@@ -604,8 +639,15 @@ export function contractHtml(args: {
       insured
     )}</b> <span class="muted">— 4대보험에 가입하여 진행하는 경우에 적용하며, 「최저임금법」에 따른 최저임금에 미달하는 때에는 최저임금을 적용한다.</span></td></tr></table>`
       : "";
+    // 수습기간 시급 — ① 에 딸린 문단(값이 없으면 빈 문자열)
+    const probationNote = probationPay
+      ? `
+    <p class="sub" style="text-indent:0">다만, 수습기간(${probationSpan}) 중의 시간급 임금은 <b>${wonUnit(
+          probationPay.wage
+        )}</b>으로 하고 그 다음 날부터 위 시간급 임금을 적용한다.</p>`
+      : "";
     wageClause = `<div class="clause"><h3>제 4조 (임금)</h3>
-    <p class="sub">① "을"의 시간급 임금은 <b>${wonUnit(ct.baseWage)}</b>으로 하며, 실근로시간(30분 단위 포함)에 따라 산정하여 지급한다.</p>${insuredNote}
+    <p class="sub">① "을"의 시간급 임금은 <b>${wonUnit(ct.baseWage)}</b>으로 하며, 실근로시간(30분 단위 포함)에 따라 산정하여 지급한다.</p>${insuredNote}${probationNote}
     <p class="sub">② 1일 근로 중 휴게시간 30분을 부여하며, 휴게시간은 ${breakLine}.</p>
     <p class="sub">③ 주휴수당은 1주 실근로시간(휴게시간 제외)이 15시간을 초과하는 주에 대하여 지급한다. 계약상 소정근로시간이 1주 15시간 미만인 경우에도 실근로시간이 15시간을 초과한 주는 주휴수당을 지급한다.</p>
     <p class="sub">④ 제③항에 따라 주휴수당이 지급되는 경우, 계약상 소정근로시간을 초과한 근로에 대한 별도의 초과(가산)수당은 지급하지 아니하며 해당 근로는 시급(100%)으로 산정한다. 다만 1일 8시간 또는 1주 40시간을 초과하는 근로 및 야간(22~06시)·휴일근로에는 근로기준법에 따른 가산수당을 지급한다.</p>
@@ -749,10 +791,49 @@ export function contractHtml(args: {
       nonCompetePaid > 0 ? ` <span class="muted">(위 경업금지 보상금 포함)</span>` : ""
     } <span class="muted">— 4대보험이 적용되는 기간(소급하여 적용되는 기간을 포함한다)의 기준급여로 하며, 「최저임금법」에 따른 최저임금에 미달하는 때에는 최저임금을 적용한다.</span></td></tr></table>`
       : "";
+    // 수습기간 급여 — ① 의 임금 항목 표 아래에 딸린 문단(값이 없으면 빈 문자열).
+    //  · 금액은 ① 의 기준급여와 **같은 꼴**(월 급여 총액 + 직책수당)로 적고, 그 구성항목을 급여 엔진과 같은 함수로
+    //    분해해 함께 적는다 — 수습기간에는 총액만 다르고 식대·보상금·약정시간·직책수당은 같으므로 기본급(과
+    //    그 통상시급으로 내는 약정 시간외·야간)이 달라진다. 명세서의 금액과 원 단위까지 같다.
+    //  · 포괄임금 약정이 있으면 수습기간의 통상시급도 적는다(② 의 통상시급은 원래 급여 기준이다).
+    //  · ⚠ **문단의 길이를 늘리지 않는다.** 이 서식은 2장에 맞춰 둔 것이고(fitPages), 가장 긴 조합(인센티브·포괄임금·
+    //    보상금·직책수당 + 교수부 3.3% 의 4대보험 기준 금액 + 이 문단)은 가장 작은 배율에서 **한 줄의 여유도 없이**
+    //    2장에 든다(실측 — 표로 따로 세운 판·구성항목을 다 늘어놓은 판·말을 풀어 쓴 판은 모두 서명란이 3장째로
+    //    밀렸다). 문구를 고치면 그 조합을 다시 뽑아 장수를 볼 것.
+    let probationNote = "";
+    if (probationPay) {
+      const piw = inclusiveWageBreakdown({
+        baseWage: probationPay.wage,
+        mealAllow: ct.mealAllow,
+        carAllow: ct.carAllow,
+        baseHours,
+        otHours: ct.fixedOtHours,
+        nightHours: ct.fixedNightHours,
+        nonCompetePay: ct.isContractor ? 0 : ct.nonCompetePay,
+      });
+      // 구성항목 — **수습기간에 달라지는 항목만** 적는다(기본급과, 그 통상시급으로 내는 약정 시간외·야간). 직책수당·
+      // 식대·차량유지비·경업금지 보상금은 위 표와 같은 금액이라 「그 밖의 항목은 위와 같다」로 가리킨다 — 다 늘어놓으면
+      // 문단이 한두 줄 길어지고, 이 서식은 2장에 맞춰 둔 것이라 그 한두 줄에 서명란이 3장째로 밀린다(실측).
+      const parts = [
+        `기본급 ${wonUnit(piw.basePay)}`,
+        piw.otHours > 0 ? `시간외근로(고정) ${wonUnit(piw.overtimePay)}` : "",
+        piw.nightHours > 0 ? `야간근로(고정) ${wonUnit(piw.nightPay)}` : "",
+        piw.hasFixed ? `통상시급 ${won(piw.hourlyWage)}원` : "",
+      ].filter(Boolean);
+      // 위 표와 같은 금액으로 남는 항목이 있는가 — 없으면(식대·수당·보상금이 없는 계약) 덧붙일 말이 없다
+      const sameRest = ct.positionAllow > 0 || ct.mealAllow > 0 || ct.carAllow > 0 || piw.nonCompetePay > 0;
+      // **표를 두지 않고 한 문단에 적는다** — 표로 따로 세우면 줄을 더 차지한다. 금액은 굵게 적는다.
+      probationNote = `
+    <p class="sub" style="text-indent:0">다만, 수습기간(${probationSpan}) 중의 기준급여는 <b>${wonUnit(
+      probationPay.wage + ct.positionAllow
+    )}</b>(${parts.join(" · ")}${
+        sameRest ? ", 그 밖의 항목은 위와 같다" : ""
+      })으로 하고 그 다음 날부터 위 기준급여를 적용하며, 수습기간이 일부인 달은 일할 계산한다.</p>`;
+    }
     wageClause = `<div class="clause"><h3>제 4조 (임금)</h3>
     <p class="sub">${head1}</p>
     <table class="kv">${cells.join("\n    ")}</table>
-    ${nonTaxNote}${insuredMonthlyNote}
+    ${nonTaxNote}${insuredMonthlyNote}${probationNote}
     ${items
       .map((t, i) => `<p class="sub">${CIRC[i + 1]} ${t}</p>`)
       .join("\n    ")}</div>`;

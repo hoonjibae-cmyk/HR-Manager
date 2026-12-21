@@ -2,9 +2,10 @@ import { NextResponse } from "next/server";
 import { logActivity } from "@/lib/activity";
 import { prisma } from "@/lib/db";
 import { isAuthed } from "@/lib/auth";
-import { templateKeyOf } from "@/lib/contracts";
+import { refreshEmployeeCard, templateKeyOf } from "@/lib/contracts";
 import { parseSchedule } from "@/lib/constants";
-import { PROBATION_MONTHS } from "@/lib/probation";
+import { PROBATION_MONTHS, probationEndYmd } from "@/lib/probation";
+import { resolveProbationWage } from "@/lib/probation-pay";
 import { normalizeRatioTerms } from "@/lib/ratio-employee";
 import { bizIncomeAccountError } from "@/lib/bank-account";
 import {
@@ -208,6 +209,33 @@ export async function POST(req: Request) {
       { status: 400 }
     );
 
+  // 초기 계약의 수습 조항과 **수습기간 급여**(v1.83.0) — 수습기간의 급여를 원래 급여와 다르게 정한 계약만 금액을 적는다.
+  // 위탁 계약에는 수습이 없다(위탁계약서에 조항이 없고 수습 종료 알림도 위탁을 뺀다). 수습을 끄거나 대상이 아닌
+  // 계약(위탁·완전비율제)이면 값을 남기지 않는다 — 신규 계약 작성·조건 수정과 같은 함수다.
+  const isProbation = contractorProbation(ratio.isContractor, body.isProbation ?? true);
+  const pw = body.createContract
+    ? resolveProbationWage({
+        raw: body.probationWage ?? null,
+        fallback: null,
+        shape: {
+          payScheme: data.payScheme,
+          isContractor: ratio.isContractor,
+          ratioEmployee: ratio.ratioEmployee,
+          isProbation,
+        },
+        terms: {
+          payScheme: data.payScheme,
+          baseWage: data.baseWage,
+          positionAllow: data.positionAllow,
+          mealAllow: data.mealAllow,
+          carAllow: data.carAllow,
+          nonCompetePay: nc.value,
+          schedule: parseSchedule(data.schedule),
+        },
+      })
+    : { value: null, error: null };
+  if (pw.error) return NextResponse.json({ error: pw.error }, { status: 400 });
+
   try {
     const emp = await prisma.employee.create({ data });
     // 초기 계약 생성 (선택)
@@ -220,9 +248,9 @@ export async function POST(req: Request) {
           incomeType: emp.incomeType,
           startDate: emp.hireDate,
           endDate: body.contractEnd ? new Date(body.contractEnd) : null,
-          // 위탁 계약에는 수습이 없다(위탁계약서에 조항이 없고 수습 종료 알림도 위탁을 뺀다)
-          isProbation: contractorProbation(ratio.isContractor, body.isProbation ?? true),
+          isProbation,
           probationMonths: PROBATION_MONTHS,
+          probationWage: pw.value,
           baseWage: emp.baseWage,
           positionAllow: emp.positionAllow,
           mealAllow: emp.mealAllow,
@@ -241,6 +269,9 @@ export async function POST(req: Request) {
           status: "ACTIVE",
         },
       });
+      // 수습기간 급여가 있으면 카드를 '오늘 시점 조건' 으로 다시 맞춘다 — 입사일이 이미 지났으면 카드는 수습 급여를
+      // 비춘다(입사 전이면 지배 계약이 없어 그대로 두고, 입사일에 크론이 맞춘다)
+      if (pw.value) await refreshEmployeeCard(emp.id);
     }
     await logActivity({
       action: "EMPLOYEE_CREATE",
@@ -254,6 +285,11 @@ export async function POST(req: Request) {
           ? ` 비율제 근로계약(4대보험)${
               ratio.ratioWageCap ? ` · 근로소득 상한 월 ${ratio.ratioWageCap.toLocaleString()}원` : ""
             }.`
+          : "") +
+        (pw.value
+          ? ` 초기 계약 수습기간 급여 ${pw.value.toLocaleString()}원(원래 ${emp.baseWage.toLocaleString()}원 · 수습 ~${
+              probationEndYmd(emp.hireDate.toISOString().slice(0, 10), PROBATION_MONTHS) ?? "?"
+            }).`
           : "") +
         (skipNonCompete
           ? ncrRequired && !ratio.ratioEmployee
@@ -282,6 +318,7 @@ export async function POST(req: Request) {
         nonCompeteRatio: ncr.value,
         ...(iw.value ? { insuredHourlyWage: iw.value } : {}),
         ...(im.value ? { insuredMonthlyWage: im.value } : {}),
+        ...(pw.value ? { probationWage: pw.value } : {}),
         ...(skipNonCompete ? { skipNonCompete: true } : {}),
         ...(skipInsuredWage ? { skipInsuredWage: true } : {}),
       },

@@ -34,6 +34,8 @@ import {
   INSURED_MONTHLY_REQUIRED_MESSAGE,
 } from "@/lib/insured-wage";
 import { PROBATION_MONTHS, probationTimeline } from "@/lib/probation";
+import { probationWageApplies, probationWageError } from "@/lib/probation-pay";
+import ProbationPayField from "./ProbationPayField";
 import { renewalContractorDefault, contractorIncomeType } from "@/lib/service-contract";
 
 /** 계약 단계별 수습 기본값 — 신규(단기/파트)만 수습 포함, 갱신·정규는 제외 */
@@ -110,6 +112,9 @@ export default function NewContractForm({ emp }: { emp: EmpSnapshot }) {
     startDate: today,
     endDate: "",
     isProbation: defaultProbation("RENEWAL_1"),
+    // 수습기간 급여 — 수습기간의 급여를 원래 급여와 다르게 정한 계약만 켠다(끄면 수습기간에도 같은 급여)
+    probationPayOn: false,
+    probationWage: "" as number | "",
     // 위탁이면 3.3% 가 전제다(서버도 같은 함수로 맞춘다)
     incomeType: contractorIncomeType({ payScheme: emp.payScheme, isContractor: initialContractor, incomeType: emp.incomeType }),
     payScheme: emp.payScheme,
@@ -169,6 +174,19 @@ export default function NewContractForm({ emp }: { emp: EmpSnapshot }) {
     fixedOtHours: f.fixedOtHours === "" ? null : Number(f.fixedOtHours),
     fixedNightHours: f.fixedNightHours === "" ? null : Number(f.fixedNightHours),
     schedule: parseSchedule(emp.schedule ?? "[]"),
+  };
+  // 수습기간 급여 — 수습이 있는 월급제·인센티브·시급제 근로계약만(서버도 같은 함수로 다시 본다).
+  // 검사·미리보기는 수습기간에도 그대로인 조건(식대·보상금·약정시간)을 함께 본다
+  const pwApplies = probationWageApplies({
+    payScheme: f.payScheme,
+    isContractor: contractorNow,
+    ratioEmployee: ratioWorker,
+    isProbation: probationOn,
+  });
+  const pwTerms = {
+    payScheme: f.payScheme,
+    ...ncTerms,
+    nonCompetePay: ncApplies && f.nonCompetePay !== "" ? Number(f.nonCompetePay) : null,
   };
   // 완전비율제 — 매출에 곱하는 보상금 비율(위탁·비율제 근로계약 모두). 위탁은 언제나, 비율제 근로계약은
   // 교수부만 필수(서버도 같은 함수로 다시 막는다)
@@ -241,6 +259,12 @@ export default function NewContractForm({ emp }: { emp: EmpSnapshot }) {
       const incErr = incentiveFormError(f as any);
       if (incErr) return setErr(incErr);
     }
+    if (pwApplies && f.probationPayOn) {
+      if (f.probationWage === "")
+        return setErr("수습기간 급여를 넣어 주세요 — 수습기간에도 같은 급여면 「다르게 정함」 체크를 끄세요.");
+      const pwErr = probationWageError(pwTerms, f.probationWage);
+      if (pwErr) return setErr(pwErr);
+    }
     setSaving(true);
     const res = await fetch("/api/contracts", {
       method: "POST",
@@ -251,6 +275,8 @@ export default function NewContractForm({ emp }: { emp: EmpSnapshot }) {
         startDate: f.startDate,
         endDate: f.endDate || null,
         isProbation: probationOn,
+        // 수습기간 급여 — 켜고 금액을 넣은 때만. 대상이 아닌 계약(수습 없음·위탁·완전비율제)이면 서버도 지운다
+        probationWage: pwApplies && f.probationPayOn && f.probationWage !== "" ? Number(f.probationWage) : null,
         incomeType: contractorIncomeType({ payScheme: f.payScheme, isContractor: contractorNow, incomeType: f.incomeType }),
         payScheme: f.payScheme,
         baseWage: f.baseWage,
@@ -528,6 +554,21 @@ export default function NewContractForm({ emp }: { emp: EmpSnapshot }) {
       )}
       {isMonthly && !f.isContractor && f.payScheme !== "RATIO" && (
         <FixedHoursFields f={f} set={set} />
+      )}
+      {pwApplies && (
+        <ProbationPayField
+          on={f.probationPayOn}
+          onToggle={(v) => setF((p) => ({ ...p, probationPayOn: v, ...(v ? {} : { probationWage: "" as number | "" }) }))}
+          value={f.probationWage}
+          onChange={(v) => set("probationWage", v)}
+          terms={pwTerms}
+          endYmd={probation?.endYmd ?? null}
+        />
+      )}
+      {probationOn && f.payScheme === "RATIO" && (
+        <p className="text-[11px] text-slate-400 break-keep">
+          완전비율제는 매출 × 비율로 정해져 수습기간 급여를 따로 적는 칸이 없습니다.
+        </p>
       )}
       {iwApplies && (
         <InsuredWageField

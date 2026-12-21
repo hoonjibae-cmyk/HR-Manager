@@ -27,6 +27,10 @@ const CHECKS: Array<{ label: string; run: () => Promise<unknown> }> = [
     run: () => prisma.contract.findFirst({ select: { incTiers: true } }),
   },
   {
+    label: "Contract.probationWage (수습기간 급여)",
+    run: () => prisma.contract.findFirst({ select: { probationWage: true } }),
+  },
+  {
     label: "StudentHeadcount (학생카드 15일자 인원)",
     run: () => prisma.studentHeadcount.findFirst({ select: { id: true } }),
   },

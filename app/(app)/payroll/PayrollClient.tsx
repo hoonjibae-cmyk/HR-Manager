@@ -46,6 +46,7 @@ import {
   FilterSelect,
   FilterBar,
 } from "@/components/TableTools";
+import { probationPayNote } from "@/lib/probation-pay";
 
 interface Rec {
   id: number;
@@ -76,6 +77,8 @@ interface Rec {
   incentiveManual: number;
   /** 15일자 인원으로 산정하는 계약의 그 달 근거 — 받은 인원으로 산정했는지(received), 못 받아 직접 넣은 학생 수로 했는지 */
   headcount?: { received: boolean; scope: "ACADEMY" | "OWN"; asOf?: string; count?: number; found?: boolean; override?: number | null } | null;
+  /** 수습기간 급여로 산정한 달의 근거(lib/probation-pay.ts) — 없으면 null */
+  probation?: { wage: number; regular: number; from: string; to: string; days: number; whole: boolean } | null;
   studentCardReview?: { confirmedBy: string; confirmedAt: string; importedAt: string; calculatedAt: string | null; studentCount: number; units: number } | null;
   classRevenue: number | null;
   bonus: number;
@@ -1531,6 +1534,16 @@ export default function PayrollClient({
                     {revenueTeachers.filter(t=>t.employeeId===r.employeeId).map(t=><div key={t.employeeId} className="mt-2"><button className="btn text-xs" disabled={!t.hasReceipt || t.locked || !!busy} title={t.reason} onClick={()=>openRevenue(t.employeeId)}>매출액 산정</button><div className={`text-[10px] mt-1 ${t.finalized?'text-emerald-700':'text-amber-700'}`}>{t.reason}{t.finalized && !t.calculated?' · 급여 반영 대기':''}</div></div>)}
                     {r.prorationRatio < 1 && (r.payScheme === "MONTHLY" || r.payScheme === "INCENTIVE") && (
                       <div className="text-[10px] text-amber-600 mt-0.5">일할 {(r.prorationRatio * 100).toFixed(0)}%</div>
+                    )}
+                    {/* 수습기간 급여로 산정한 달 — 지급액이 계약의 원래 급여보다 적은 까닭이 행에 드러나야 한다
+                        (모르면 잘못 산정된 줄 알고 손으로 고친다). 산정 때 기록에 남긴 근거를 그대로 적는다 */}
+                    {r.probation && (
+                      <div
+                        className="text-[10px] text-sky-700 mt-0.5 whitespace-nowrap"
+                        title={`근로계약서의 수습기간 급여를 적용했습니다 — 수습기간(${r.probation.from} ~ ${r.probation.to}) 급여 ${r.probation.wage.toLocaleString()}원, 원래 급여 ${r.probation.regular.toLocaleString()}원. 수습이 끝난 다음 날부터 원래 급여로 산정됩니다(달 중간에 끝나면 날짜로 일할).`}
+                      >
+                        {probationPayNote(r.probation)}
+                      </div>
                     )}
                     {/* 휴직·휴업 — 이 기록을 산정할 때 쓴 기간·일수(유급이면 따로 지급한 금액까지). 왜 일할이
                         걸렸는지가 행에 드러나야 한다(재직 중인 사람의 '일할 50%' 는 그것만으로는 입·퇴사로 읽힌다) */}

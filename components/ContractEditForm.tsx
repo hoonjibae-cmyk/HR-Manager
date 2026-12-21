@@ -27,7 +27,9 @@ import {
   insuredMonthlyApplies,
   insuredMonthlyError,
 } from "@/lib/insured-wage";
-import { probationMonthOptions, probationOptionLabel } from "@/lib/probation";
+import { probationMonthOptions, probationOptionLabel, probationTimeline } from "@/lib/probation";
+import { probationWageApplies, probationWageError } from "@/lib/probation-pay";
+import ProbationPayField from "./ProbationPayField";
 import { contractorIncomeType } from "@/lib/service-contract";
 
 export interface ContractSnapshot {
@@ -38,6 +40,8 @@ export interface ContractSnapshot {
   isProbation: boolean;
   /** 수습 개월 — 계약에 저장된 값(2026-11 이전 계약은 2, 이후 3) */
   probationMonths: number;
+  /** 수습기간 급여 — 수습기간의 급여를 원래 급여와 다르게 정한 계약만(lib/probation-pay.ts). 없으면 null */
+  probationWage?: number | null;
   payScheme: string;
   incomeType: string;
   baseWage: number;
@@ -116,6 +120,9 @@ export default function ContractEditForm({
       contract.nonCompeteRatio != null ? Math.round(contract.nonCompeteRatio * 10000) / 100 : "",
     insuredHourlyWage: (contract.insuredHourlyWage ?? "") as number | "",
     insuredMonthlyWage: (contract.insuredMonthlyWage ?? "") as number | "",
+    // 수습기간 급여 — 저장값이 있으면 켜진 채로 연다
+    probationPayOn: (contract.probationWage ?? 0) > 0,
+    probationWage: (contract.probationWage ?? "") as number | "",
   });
   const set = (k: string, v: any) => setF((p: any) => ({ ...p, [k]: v }));
   // 완전비율제는 계약 형태(위탁/근로)로, 그 밖은 위탁 체크칸으로 위탁 여부가 정해진다
@@ -138,6 +145,21 @@ export default function ContractEditForm({
     fixedNightHours: f.fixedNightHours === "" ? null : Number(f.fixedNightHours),
     schedule: parseSchedule(schedule ?? "[]"),
   };
+
+  // 수습기간 급여 — 수습이 있는 월급제·인센티브·시급제 근로계약만(서버도 같은 함수로 다시 본다)
+  const probationOn = f.isProbation && !contractorNow;
+  const pwApplies = probationWageApplies({
+    payScheme: f.payScheme,
+    isContractor: contractorNow,
+    ratioEmployee: ratioWorker,
+    isProbation: probationOn,
+  });
+  const pwTerms = {
+    payScheme: f.payScheme,
+    ...ncTerms,
+    nonCompetePay: ncApplies && f.nonCompetePay !== "" ? Number(f.nonCompetePay) : null,
+  };
+  const probationEnd = probationOn ? probationTimeline(f.startDate, f.probationMonths)?.endYmd ?? null : null;
 
   // 4대보험 기준 시급 — **조교팀**의 3.3% 시급제 근로계약만. 수정에서는 필수로 막지 않는다(옛 계약 오타 정정)
   const iwShape = { payScheme: f.payScheme, incomeType: f.incomeType, isContractor: contractorNow };
@@ -168,6 +190,12 @@ export default function ContractEditForm({
       const incErr = incentiveFormError(f as any);
       if (incErr) return setErr(incErr);
     }
+    if (pwApplies && f.probationPayOn) {
+      if (f.probationWage === "")
+        return setErr("수습기간 급여를 넣어 주세요 — 수습기간에도 같은 급여면 「다르게 정함」 체크를 끄세요.");
+      const pwErr = probationWageError(pwTerms, f.probationWage);
+      if (pwErr) return setErr(pwErr);
+    }
     setSaving(true);
     const res = await fetch(`/api/contracts/${contract.id}`, {
       method: "PATCH",
@@ -180,6 +208,8 @@ export default function ContractEditForm({
         isProbation: contractorNow ? false : f.isProbation,
         // 고른 때만 보낸다 — 손대지 않은 옛 계약의 저장값이 범위 검사에 걸려 수정이 막히지 않게
         ...(f.probationMonths !== contract.probationMonths ? { probationMonths: f.probationMonths } : {}),
+        // 수습기간 급여 — 끄거나 대상이 아닌 계약으로 바꾸면 지운다(서버도 같은 규칙)
+        probationWage: pwApplies && f.probationPayOn && f.probationWage !== "" ? Number(f.probationWage) : null,
         payScheme: f.payScheme,
         // 시급제·월급제 위탁은 사업소득(3.3%) — 서버도 같은 함수로 맞춘다
         incomeType: contractorIncomeType({ payScheme: f.payScheme, isContractor: contractorNow, incomeType: f.incomeType }),
@@ -379,6 +409,18 @@ export default function ContractEditForm({
       )}
       {isMonthly && !f.isContractor && f.payScheme !== "RATIO" && (
         <FixedHoursFields f={f} set={set} />
+      )}
+      {pwApplies && (
+        <ProbationPayField
+          on={!!f.probationPayOn}
+          onToggle={(v) => setF((p: any) => ({ ...p, probationPayOn: v, ...(v ? {} : { probationWage: "" }) }))}
+          value={f.probationWage}
+          onChange={(v) => set("probationWage", v)}
+          terms={pwTerms}
+          endYmd={probationEnd}
+          // 이미 만든 계약이다 — 서명이 끝났으면 다시 뽑는 계약서가 서명본과 달라진다
+          signedNote
+        />
       )}
       {iwApplies && (
         <InsuredWageField

@@ -33,6 +33,7 @@ import { recordSplit } from "./ratio-employee";
 import { isContractorContract } from "./constants";
 import { nonCompeteNonTaxOf } from "./non-compete";
 import { readUnpaidLeaveMeta, unpaidLeaveNote } from "./unpaid-leave";
+import { probationPayNote, readProbationMeta } from "./probation-pay";
 import {splitNonCompeteStatement,NON_COMPETE_ACCOUNT_LABEL} from './non-compete-statement';
 
 export interface ExportPayrollRecord {
@@ -244,6 +245,9 @@ export function buildExportRow(r: ExportPayrollRecord, payDate: string, status =
   // **그 달 산정에 실제로 쓴** 기간·금액을 적는다(지금의 등록이 아니라 — 금액과 같은 근거여야 한다).
   const unpaid = readUnpaidLeaveMeta(r.breakdown);
   const unpaidNote = unpaid ? ` · ${unpaidLeaveNote(unpaid)}` : "";
+  // 수습기간 급여 — 같은 이유다(세전급여가 계약의 원래 급여보다 적다). 그 달 산정에 남긴 근거를 적는다
+  const probation = readProbationMeta(r.breakdown);
+  const probationNote = probation ? ` · ${probationPayNote(probation)}` : "";
   return {
     name: `${r.employee.name}선생님`,
     payDate,
@@ -268,7 +272,8 @@ export function buildExportRow(r: ExportPayrollRecord, payDate: string, status =
         ? "4대보험(근로소득) · 상한 초과분 별도 시트"
         : "4대보험(근로소득)") +
       ncNote +
-      unpaidNote,
+      unpaidNote +
+      probationNote,
     id: r.employee.rrn || "",
     status,
   };
@@ -509,7 +514,7 @@ export function buildPayrollExportWorkbook(args: {
   // 넓힌다(한글은 두 칸으로 센다).
   // 좁은 채로 두면 옆 칸(ID)에 가려 보상금·휴업수당 금액이 안 보인다. 그런 줄이 없는 달은 예전 폭(15) 그대로다.
   const noteWidth = (t: string) => Array.from(t).reduce((n, ch) => n + (ch.charCodeAt(0) > 0x2e7f ? 2 : 1), 0);
-  const noteWch = rows.some((r) => /경업금지 보상금|휴직|휴업/.test(r.note))
+  const noteWch = rows.some((r) => /경업금지 보상금|휴직|휴업|수습/.test(r.note))
     ? Math.min(Math.max(15, ...rows.map((r) => noteWidth(r.note) + 2)), 100)
     : 15;
   ws["!cols"] = [
