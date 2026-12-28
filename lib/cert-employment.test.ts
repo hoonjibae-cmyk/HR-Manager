@@ -181,6 +181,20 @@ describe("재직증명서 — 위탁계약자의 증명서에는 근로시간(�
     expect(row(cert({ ...hourly, isContractor: true }), "근로시간")).toBeNull();
   });
 
+  // 2026-12 결정: 「문구 그대로 두기」 — 위탁계약자의 증명서도 제목·「입사일자」·「재직하고 있음을 증명」은 근로계약자와 같다.
+  // 위탁용 제목·문구를 따로 두지 않는다(일정 줄이 없다는 것 말고는 같은 서식). 바꾸려면 다시 정해야 한다.
+  it("제목·문구는 근로계약자의 증명서와 같다 — 달라지는 것은 일정 줄 하나다", () => {
+    const worker = cert({ schedule: "[]" });
+    for (const [, over] of contractors) {
+      const html = cert({ ...over, schedule: "[]" });
+      expect(html).toContain("재 직 증 명 서");
+      expect(labels(html)).toContain("입사일자");
+      expect(html).toContain("에 재직하고 있음을 증명합니다.");
+      // 급여형태·세무구분·위탁 여부는 증명서의 다른 어느 글자도 바꾸지 않는다
+      expect(html).toBe(worker);
+    }
+  });
+
   it("「업무 수행 일정」 줄은 어떤 계약의 증명서에도 없다", () => {
     for (const over of [{}, ...contractors.map(([, o]) => o), { payScheme: "RATIO", ratioEmployee: true, baseWage: 0 }]) {
       expect(cert(over as Partial<DocEmployee>)).not.toContain("업무 수행 일정");
