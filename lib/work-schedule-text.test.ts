@@ -60,9 +60,7 @@ describe("breakLabel — 휴게시간 표기", () => {
 describe("workScheduleText — 근로시간표를 한 줄로", () => {
   it("★ 월~금 14~22시 · 휴게 30분 — 이 학원의 기본 근로시간표", () => {
     expect(workScheduleText(weekdays())).toEqual({
-      slots: "월~금 14:00~22:00",
       slotsWithBreak: "월~금 14:00~22:00 (휴게 30분)",
-      slotList: ["월~금 14:00~22:00"],
       breakSlotList: ["월~금 14:00~22:00"],
       breakNote: "휴게 30분",
       days: 5,
@@ -78,7 +76,6 @@ describe("workScheduleText — 근로시간표를 한 줄로", () => {
       sched({ mon: ["14:00", "22:00", 0.5], tue: ["14:00", "22:00", 1], sat: ["10:00", "13:00", 0] }),
     ]) {
       const t = workScheduleText(s)!;
-      expect(t.slotList.join(", ")).toBe(t.slots);
       expect(t.breakSlotList.join(", ") + (t.breakNote ? ` (${t.breakNote})` : "")).toBe(t.slotsWithBreak);
     }
     // 휴게가 묶음마다 다르면 끝에 따로 적을 말이 없다(묶음마다 붙어 있다)
@@ -88,7 +85,7 @@ describe("workScheduleText — 근로시간표를 한 줄로", () => {
 
   it("시각이 같은 요일끼리 묶는다 — 떨어진 요일은 가운뎃점으로", () => {
     const t = workScheduleText(sched({ mon: ["16:00", "22:00"], wed: ["16:00", "22:00"], fri: ["16:00", "22:00"] }))!;
-    expect(t.slots).toBe("월·수·금 16:00~22:00");
+    expect(t.breakSlotList).toEqual(["월·수·금 16:00~22:00"]);
     expect(t.slotsWithBreak).toBe("월·수·금 16:00~22:00 (휴게 30분)");
     expect(t.days).toBe(3);
     expect(t.weeklyHours).toBe(16.5);
@@ -98,7 +95,8 @@ describe("workScheduleText — 근로시간표를 한 줄로", () => {
     const t = workScheduleText(
       sched({ mon: ["16:00", "22:00"], tue: ["17:00", "22:00"], wed: ["16:00", "22:00"], thu: ["17:00", "22:00"] })
     )!;
-    expect(t.slots).toBe("월·수 16:00~22:00, 화·목 17:00~22:00");
+    expect(t.breakSlotList).toEqual(["월·수 16:00~22:00", "화·목 17:00~22:00"]);
+    expect(t.breakNote).toBe("각 휴게 30분");
     expect(t.slotsWithBreak).toBe("월·수 16:00~22:00, 화·목 17:00~22:00 (각 휴게 30분)");
     expect(t.days).toBe(4);
     expect(t.weeklyHours).toBe(20); // 5.5 × 2 + 4.5 × 2
@@ -113,7 +111,8 @@ describe("workScheduleText — 근로시간표를 한 줄로", () => {
         sat: ["10:00", "16:00", 1],
       })
     )!;
-    expect(t.slots).toBe("월~수 14:00~22:00, 토 10:00~16:00");
+    expect(t.breakSlotList).toEqual(["월~수 14:00~22:00(휴게 30분)", "토 10:00~16:00(휴게 1시간)"]);
+    expect(t.breakNote).toBeNull();
     expect(t.slotsWithBreak).toBe("월~수 14:00~22:00(휴게 30분), 토 10:00~16:00(휴게 1시간)");
   });
 
@@ -136,7 +135,7 @@ describe("workScheduleText — 근로시간표를 한 줄로", () => {
 
   it("넣은 차례와 무관하게 월→일로 세운다", () => {
     const shuffled = [...weekdays()].reverse();
-    expect(workScheduleText(shuffled)!.slots).toBe("월~금 14:00~22:00");
+    expect(workScheduleText(shuffled)!.slotsWithBreak).toBe("월~금 14:00~22:00 (휴게 30분)");
   });
 
   it("같은 요일이 두 번 들어 있으면 뒤의 것을 쓴다(계약서의 근로시간표와 같은 규칙)", () => {
@@ -145,7 +144,7 @@ describe("workScheduleText — 근로시간표를 한 줄로", () => {
       { day: "mon", work: true, start: "14:00", end: "22:00", breakH: 0.5 },
     ];
     const t = workScheduleText(dup)!;
-    expect(t.slots).toBe("월 14:00~22:00");
+    expect(t.slotsWithBreak).toBe("월 14:00~22:00 (휴게 30분)");
     expect(t.days).toBe(1);
   });
 
@@ -190,35 +189,57 @@ describe("workScheduleText — 근로시간표를 한 줄로", () => {
   });
 });
 
-describe("certHours — 재직증명서에 근로시간이 어떻게 적히는가(서식과 화면이 같은 판정)", () => {
+describe("certHours — 재직증명서에 근로시간이 적히는가(서식과 화면이 같은 판정)", () => {
   const schedule = JSON.stringify(weekdays());
+  const WORKERS = [
+    { payScheme: "MONTHLY", isContractor: false },
+    { payScheme: "INCENTIVE", isContractor: false },
+    { payScheme: "HOURLY", isContractor: false },
+    { payScheme: "HOURLY", isContractor: null },
+    { payScheme: "RATIO", ratioEmployee: true },
+  ];
+  const CONTRACTORS = [
+    { payScheme: "RATIO", ratioEmployee: false },
+    { payScheme: "RATIO" },
+    { payScheme: "HOURLY", isContractor: true },
+    { payScheme: "MONTHLY", isContractor: true },
+  ];
+  const UNREADABLE = [null, undefined, "", "[]", "{깨진 값", JSON.stringify(sched({})), JSON.stringify(sched({ mon: ["", ""] }))];
+
   it("근로계약자는 WORK — 월급제·인센티브·시급제·비율제 근로계약, 3.3% 로 진행해도 같다", () => {
-    for (const e of [
-      { payScheme: "MONTHLY", isContractor: false },
-      { payScheme: "INCENTIVE", isContractor: false },
-      { payScheme: "HOURLY", isContractor: false },
-      { payScheme: "HOURLY", isContractor: null },
-      { payScheme: "RATIO", ratioEmployee: true },
-    ]) {
+    for (const e of WORKERS) {
       const r = certHours({ ...e, schedule });
       expect(r.kind).toBe("WORK");
-      expect(r.text?.slots).toBe("월~금 14:00~22:00");
+      expect(r.text?.slotsWithBreak).toBe("월~금 14:00~22:00 (휴게 30분)");
     }
   });
-  it("위탁계약자는 SERVICE — 완전비율제(근로계약 아님)와 위탁 체크가 켜진 계약", () => {
-    for (const e of [
-      { payScheme: "RATIO", ratioEmployee: false },
-      { payScheme: "RATIO" },
-      { payScheme: "HOURLY", isContractor: true },
-      { payScheme: "MONTHLY", isContractor: true },
-    ]) {
-      expect(certHours({ ...e, schedule }).kind).toBe("SERVICE");
+
+  // 2026-12 결정(v1.84.1): 「위탁은 일정 빼기」 — v1.84.0 은 위탁계약자에게 「업무 수행 일정」으로 요일·시각을 적었다
+  it("★ 위탁계약자는 CONTRACTOR — 근로시간표가 있어도 글을 주지 않는다(증명서에 일정을 적지 않는다)", () => {
+    for (const e of CONTRACTORS) {
+      expect(certHours({ ...e, schedule })).toEqual({ kind: "CONTRACTOR", text: null });
     }
   });
-  it("근로시간표가 없거나 읽을 수 없으면 NONE — 위탁 여부와 무관하다", () => {
-    for (const s of [null, undefined, "", "[]", "{깨진 값", JSON.stringify(sched({})), JSON.stringify(sched({ mon: ["", ""] }))]) {
-      expect(certHours({ payScheme: "MONTHLY", schedule: s })).toEqual({ kind: "NONE", text: null });
-      expect(certHours({ payScheme: "RATIO", schedule: s }).kind).toBe("NONE");
+
+  it("위탁계약자는 근로시간표가 없거나 깨져 있어도 CONTRACTOR 다 — '근로시간표가 없어서 빠진다' 가 아니다", () => {
+    // 화면이 NONE 에 '근로시간표를 넣으면 적힌다' 고 알리므로, 위탁계약자가 NONE 으로 읽히면 틀린 안내가 나간다
+    for (const e of CONTRACTORS) {
+      for (const s of UNREADABLE) expect(certHours({ ...e, schedule: s })).toEqual({ kind: "CONTRACTOR", text: null });
+    }
+  });
+
+  it("근로계약자인데 근로시간표가 없거나 읽을 수 없으면 NONE", () => {
+    for (const e of WORKERS) {
+      for (const s of UNREADABLE) expect(certHours({ ...e, schedule: s })).toEqual({ kind: "NONE", text: null });
+    }
+  });
+
+  it("글이 있는 것은 WORK 뿐이다 — 서식은 글이 있을 때만 줄을 적는다", () => {
+    for (const e of [...WORKERS, ...CONTRACTORS]) {
+      for (const s of [schedule, ...UNREADABLE]) {
+        const r = certHours({ ...e, schedule: s });
+        expect(r.text !== null).toBe(r.kind === "WORK");
+      }
     }
   });
 });

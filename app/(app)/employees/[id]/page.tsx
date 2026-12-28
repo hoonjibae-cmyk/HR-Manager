@@ -1067,6 +1067,10 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
                   근로시간표가 없어 재직증명서에 근로시간 줄이 빠집니다 — 수정에서 근로시간표를 넣으면 적힙니다.
                 </p>
               )}
+              {/* 위탁계약자는 일부러 적지 않는다(v1.84.1) — 고칠 것이 없으므로 경고색이 아니라 풀이로 적는다 */}
+              {certHours(emp).kind === "CONTRACTOR" && (
+                <p className="text-xs text-slate-500 break-keep">위탁계약이라 재직증명서에 근로시간(일정)은 적지 않습니다.</p>
+              )}
               <DocButton endpoint="/api/documents/cert" body={{ employeeId: id, type: "CERT_CAREER" }} label="경력증명서" promptPurpose />
               {terminationType && (
                 <DocButton

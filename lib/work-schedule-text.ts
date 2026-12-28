@@ -59,16 +59,15 @@ export function breakLabel(breakH: number | null | undefined): string {
 }
 
 export interface WorkScheduleText {
-  /** 요일·시각만 — 「월~금 14:00~22:00」. 요일마다 시각이 다르면 쉼표로 잇는다 */
-  slots: string;
-  /** 요일·시각에 휴게를 붙인 것 — 휴게가 모두 같으면 끝에 한 번(「(휴게 30분)」), 다르면 묶음마다 */
+  /**
+   * 요일·시각·휴게를 한 줄로 — 「월~금 14:00~22:00 (휴게 30분)」. 요일마다 시각이 다르면 쉼표로 잇고,
+   * 휴게는 모두 같으면 끝에 한 번, 다르면 묶음마다 붙인다.
+   */
   slotsWithBreak: string;
   /**
-   * 위 두 글의 **조각** — 서식이 조각마다 줄바꿈을 막을 때 쓴다(「목」과 「13:30~21:30」 사이에서 줄이 갈리지 않게).
-   *  · `slotList` 를 ", " 로 이으면 `slots` 다.
-   *  · `breakSlotList` 를 ", " 로 잇고 `breakNote` 가 있으면 뒤에 「 (breakNote)」를 붙이면 `slotsWithBreak` 다.
+   * 위 글의 **조각** — 서식이 조각마다 줄바꿈을 막을 때 쓴다(「목」과 「13:30~21:30」 사이에서 줄이 갈리지 않게).
+   * ", " 로 잇고 `breakNote` 가 있으면 뒤에 「 (breakNote)」를 붙이면 `slotsWithBreak` 다.
    */
-  slotList: string[];
   breakSlotList: string[];
   /** 모든 근무일의 휴게가 같을 때 끝에 한 번 적는 말 — 「휴게 30분」·「각 휴게 30분」. 휴게가 없거나 묶음마다 다르면 null */
   breakNote: string | null;
@@ -123,9 +122,7 @@ export function workScheduleText(schedule: ScheduleDay[] | null | undefined): Wo
     });
   }
   return {
-    slots: slotList.join(", "),
     slotsWithBreak: breakSlotList.join(", ") + (breakNote ? ` (${breakNote})` : ""),
-    slotList,
     breakSlotList,
     breakNote,
     days: valid.length,
@@ -134,20 +131,23 @@ export function workScheduleText(schedule: ScheduleDay[] | null | undefined): Wo
 }
 
 /**
- * 재직증명서에 근로시간이 **어떻게 적히는가** — 서식(`certEmploymentHtml`)과 화면 안내가 같은 판정을 쓴다.
- *  · `WORK`    — 근로계약자. 「근로시간」 줄에 요일·시각·휴게·주 근무일수·1주 소정근로시간.
- *  · `SERVICE` — 위탁계약자. 「근로시간」이라고 적지 않고 위탁계약서의 말대로 「업무 수행 일정」에 요일·시각만.
- *  · `NONE`    — 근로시간표가 없거나 읽을 수 없다. 줄이 통째로 빠진다.
+ * 재직증명서에 근로시간이 **적히는가** — 서식(`certEmploymentHtml`)과 화면 안내가 같은 판정을 쓴다.
+ *  · `WORK`       — 근로계약자. 「근로시간」 줄에 요일·시각·휴게·주 근무일수·1주 소정근로시간.
+ *  · `CONTRACTOR` — 위탁계약자. **적지 않는다**(2026-12 결정 — v1.84.1: 「위탁은 일정 빼기」). 근로시간표가 있어도 같다.
+ *                   회사 도장이 찍혀 밖으로 나가는 서류가 위탁계약자의 정해진 요일·시각을 적으면 회사가 근무시간을
+ *                   지정해 왔다는 표지(근로자성 판단 요소)로 읽힐 수 있다.
+ *  · `NONE`       — 근로계약자인데 근로시간표가 없거나 읽을 수 없다. 줄이 통째로 빠진다(근로시간표를 넣으면 적힌다).
  * 위탁 여부는 `isContractorContract` 로 가린다(세무구분으로 가르지 않는다 — 3.3% 근로계약자는 근로자다).
+ * 빠지는 까닭이 다르므로 화면은 둘을 갈라 알린다 — 위탁계약자에게 '근로시간표를 넣으면 적힌다' 고 하면 틀린 말이다.
  */
-export type CertHoursKind = "WORK" | "SERVICE" | "NONE";
+export type CertHoursKind = "WORK" | "CONTRACTOR" | "NONE";
 export function certHours(e: {
   schedule?: string | null;
   payScheme?: string | null;
   isContractor?: boolean | null;
   ratioEmployee?: boolean | null;
 }): { kind: CertHoursKind; text: WorkScheduleText | null } {
+  if (isContractorContract(e)) return { kind: "CONTRACTOR", text: null };
   const text = workScheduleText(parseSchedule(e.schedule));
-  if (!text) return { kind: "NONE", text: null };
-  return { kind: isContractorContract(e) ? "SERVICE" : "WORK", text };
+  return text ? { kind: "WORK", text } : { kind: "NONE", text: null };
 }

@@ -47,7 +47,7 @@ export default async function DocumentsPage({searchParams}:{searchParams:{employ
               resignDate: e.resignDate?.toISOString() ?? null,
               contractor: ctx.contractor,
               bizConfirm: bizIncomeConfirmApplies(e),
-              // 재직증명서에 근로시간이 어떻게 적히는가 — 서식과 같은 판정(근로시간 / 위탁 = 업무 수행 일정 / 근로시간표 없음)
+              // 재직증명서에 근로시간이 적히는가 — 서식과 같은 판정(적힌다 / 위탁계약이라 적지 않는다 / 근로시간표가 없어 빠진다)
               certHours: certHours(e).kind,
               // 계약 종료 시 3.3% 확인서 — 퇴사(예정)일이 정해진 3.3% 근로계약자만(v1.76.0)
               bizFinal:

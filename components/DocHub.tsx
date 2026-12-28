@@ -20,10 +20,10 @@ interface Emp {
   /** 계약 종료 시 확인서를 낼 수 있는가 — 퇴사(예정)일이 정해진 3.3% 근로계약자(퇴사(예정)일 무렵의 계약 기준) */
   bizFinal?: boolean;
   /**
-   * 재직증명서에 근로시간이 어떻게 적히는가(lib/work-schedule-text.ts 의 certHours — 서식과 같은 판정).
-   * WORK = 「근로시간」 · SERVICE = 위탁계약이라 「업무 수행 일정」 · NONE = 근로시간표가 없어 줄이 빠진다
+   * 재직증명서에 근로시간이 적히는가(lib/work-schedule-text.ts 의 certHours — 서식과 같은 판정).
+   * WORK = 「근로시간」 줄이 적힌다 · CONTRACTOR = 위탁계약이라 적지 않는다 · NONE = 근로시간표가 없어 줄이 빠진다
    */
-  certHours?: "WORK" | "SERVICE" | "NONE";
+  certHours?: "WORK" | "CONTRACTOR" | "NONE";
 }
 
 export default function DocHub({ employees,today,initialEmployeeId='',initialDoc='' }: { employees: Emp[];today:string;initialEmployeeId?:string;initialDoc?:string }) {
@@ -68,8 +68,8 @@ export default function DocHub({ employees,today,initialEmployeeId='',initialDoc
                     근로시간표가 없어 근로시간 줄이 빠집니다 — 직원 정보에 근로시간표를 넣으면 적힙니다
                   </span>
                 </>
-              ) : selected.certHours === "SERVICE" ? (
-                "용도 입력 후 발급 · 위탁계약이라 근로시간 대신 「업무 수행 일정」으로 적힙니다"
+              ) : selected.certHours === "CONTRACTOR" ? (
+                "용도 입력 후 발급 · 위탁계약이라 근로시간은 적지 않습니다"
               ) : (
                 "용도 입력 후 발급 · 계약서의 근로시간이 함께 적힙니다"
               )

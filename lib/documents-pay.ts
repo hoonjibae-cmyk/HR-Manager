@@ -910,10 +910,10 @@ export function nonCompeteStatementHtml({employee:e,payroll:p,company:c,history}
  *  · 근로시간 — 근로계약서 제3조의 근로시간표와 **같은 재료**(직원 정보의 근로시간표)를 한 줄로 적는다
  *    (`certHours` → `workScheduleText` — 「월~금 14:00~22:00 (휴게 30분) · 주 5일 · 1주 소정근로 37.5시간」). 실제 출퇴근이 아니라
  *    계약서에 정한 시간이라 「근로계약서 기준」을 함께 적는다(조교팀은 통보된 스케줄이 근로시간표를 갈음한다).
- *  · **위탁계약자에게는 「근로시간」이라고 적지 않는다** — 회사 도장이 찍혀 밖으로 나가는 서류가 위탁계약자의
- *    '근로시간·휴게·소정근로' 를 적으면 회사가 스스로 근로자성을 적는 셈이 된다(서약서·동의서의 낱말을 가른 것과
- *    같은 원칙). 위탁계약서가 쓰는 말(「위탁 업무의 수행 일정」·「용역 서비스 제공 일정 및 시간」)대로
- *    「업무 수행 일정」에 요일·시각만 적는다.
+ *  · **위탁계약자의 증명서에는 근로시간(일정)을 적지 않는다**(2026-12 결정 — v1.84.1: 「위탁은 일정 빼기」.
+ *    v1.84.0 은 「업무 수행 일정」으로 요일·시각만 적었다). 회사 도장이 찍혀 밖으로 나가는 서류가 위탁계약자의
+ *    정해진 요일·시각을 적으면 회사가 근무시간을 지정해 왔다는 표지(근로자성 판단 요소)로 읽힐 수 있다.
+ *    근로시간표가 있어도 같다.
  *  · 근로시간표가 없거나 읽을 수 없으면 **줄을 통째로 뺀다** — 빈 칸을 남기면 받은 쪽이 채워 넣을 수 있다.
  *  · 사업장 전화번호 — 설정 → 회사 정보의 전화번호(`Company.phone`). 번호를 코드에 두지 않는다(바뀌면 설정에서
  *    고친다). 비어 있으면 줄을 뺀다.
@@ -927,18 +927,16 @@ export function certEmploymentHtml(args: {
 }): string {
   const { employee: e, company: c } = args;
   const issue = args.issueDate ?? new Date();
-  const { kind, text: hours } = certHours(e);
+  // 근로계약자에게만 적는다 — 위탁계약자(CONTRACTOR)와 근로시간표가 없는 직원(NONE)은 줄이 없다(certHours 가 글을 주지 않는다)
+  const hours = certHours(e).text;
   // 조각마다 줄바꿈을 막는다 — 요일마다 시각이 다른 긴 일정에서 「목」과 「13:30~21:30」 사이로 줄이 갈리지 않게
   const nb = (t: string, cls = "") => `<span${cls ? ` class="${cls}"` : ""} style="white-space:nowrap">${esc(t)}</span>`;
   const hoursRow = !hours
     ? ""
-    : kind === "SERVICE"
-      ? `
-    <tr><th>업무 수행 일정</th><td colspan="3">${hours.slotList.map((t) => nb(t)).join(", ")} ${nb("(위탁계약서 기준)", "muted")}</td></tr>`
-      : `
+    : `
     <tr><th>근로시간</th><td colspan="3">${hours.breakSlotList.map((t) => nb(t)).join(", ")}${
-          hours.breakNote ? ` ${nb(`(${hours.breakNote})`)}` : ""
-        } · ${nb(`주 ${hours.days}일`)} · ${nb(`1주 소정근로 ${hoursLabel(hours.weeklyHours)}시간`)} ${nb("(근로계약서 기준)", "muted")}</td></tr>`;
+        hours.breakNote ? ` ${nb(`(${hours.breakNote})`)}` : ""
+      } · ${nb(`주 ${hours.days}일`)} · ${nb(`1주 소정근로 ${hoursLabel(hours.weeklyHours)}시간`)} ${nb("(근로계약서 기준)", "muted")}</td></tr>`;
   const phone = String(c.phone ?? "").trim();
   const phoneRow = phone
     ? `

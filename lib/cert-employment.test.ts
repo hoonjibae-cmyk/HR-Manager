@@ -1,8 +1,9 @@
-// 재직증명서 — 근로시간·사업장 전화번호 (v1.84.0)
+// 재직증명서 — 근로시간·사업장 전화번호 (v1.84.0 · 위탁계약자는 v1.84.1)
 //
 // 2026-12 요청: 「재직증명서 양식에 ① 사업장 전화번호 ② 직원 근로시간(계약서에 명시된 근로시간)도 추가」.
 //  · 근로시간은 근로계약서 제3조의 근로시간표와 같은 재료(직원 정보의 근로시간표)를 한 줄로 적는다.
-//  · 위탁계약자의 증명서에는 「근로시간」이라고 적지 않는다 — 위탁계약서의 말(업무 수행 일정)로 적는다.
+//  · 위탁계약자의 증명서에는 근로시간(일정)을 **적지 않는다**(2026-12 결정 — v1.84.1: 「위탁은 일정 빼기」.
+//    v1.84.0 은 「업무 수행 일정」으로 요일·시각만 적었다). 근로시간표가 있어도 줄이 없다.
 //  · 적을 값이 없으면 줄을 통째로 뺀다(빈 칸을 남기지 않는다).
 import { describe, it, expect } from "vitest";
 import type { ScheduleDay } from "./constants";
@@ -139,28 +140,51 @@ describe("재직증명서 — 근로시간", () => {
   });
 });
 
-describe("재직증명서 — 위탁계약자는 「근로시간」이라고 적지 않는다", () => {
+describe("재직증명서 — 위탁계약자의 증명서에는 근로시간(일정)을 적지 않는다 (v1.84.1 — 「위탁은 일정 빼기」)", () => {
   const contractors: Array<[string, Partial<DocEmployee>]> = [
     ["강의위탁(완전비율제)", { payScheme: "RATIO", ratioEmployee: false, incomeType: "FREELANCE", baseWage: 0 }],
     ["위탁용역(시급제 위탁)", { payScheme: "HOURLY", isContractor: true, incomeType: "FREELANCE", baseWage: 12_000 }],
     ["월급제 위탁", { payScheme: "MONTHLY", isContractor: true, incomeType: "FREELANCE" }],
   ];
   for (const [name, over] of contractors) {
-    it(`${name} — 위탁계약서의 말(업무 수행 일정)로 요일·시각만 적는다`, () => {
+    it(`${name} — 근로시간표가 있어도 일정 줄이 없다`, () => {
       const html = cert(over);
-      expect(row(html, "업무 수행 일정")).toBe("월~금 14:00~22:00 (위탁계약서 기준)");
-      // 근로자성 표지가 되는 말을 회사 도장이 찍힌 서류에 스스로 적지 않는다
-      expect(html).not.toContain("근로시간");
-      expect(html).not.toContain("소정근로");
-      expect(html).not.toContain("휴게");
-      expect(html).not.toContain("근로계약서");
+      expect(labels(html)).toEqual([
+        "성명",
+        "생년월일",
+        "소속",
+        "직책",
+        "담당업무",
+        "입사일자",
+        "재직상태",
+        "주소",
+        "사업장 전화번호",
+        "용도",
+      ]);
+      // 요일·시각이 다른 칸으로도 새지 않는다
+      for (const word of ["14:00", "22:00", "월~금", "업무 수행 일정", "근로시간", "소정근로", "휴게", "근로계약서", "위탁계약서"]) {
+        expect(html).not.toContain(word);
+      }
     });
   }
 
-  it("위탁계약자도 일정이 없으면 줄이 없다", () => {
-    const html = cert({ payScheme: "RATIO", ratioEmployee: false, schedule: "[]" });
-    expect(html).not.toContain("업무 수행 일정");
-    expect(html).not.toContain("근로시간");
+  it("근로시간표가 없는 위탁계약자의 증명서와 한 글자도 다르지 않다 — 근로시간표가 증명서에 닿지 않는다", () => {
+    for (const [, over] of contractors) {
+      expect(cert(over)).toBe(cert({ ...over, schedule: "[]" }));
+      expect(cert(over)).toBe(cert({ ...over, schedule: null as unknown as string }));
+    }
+  });
+
+  it("같은 근로시간표라도 근로계약자에게는 적힌다 — 가르는 것은 위탁 여부 하나다", () => {
+    const hourly: Partial<DocEmployee> = { payScheme: "HOURLY", incomeType: "FREELANCE", baseWage: 12_000 };
+    expect(row(cert({ ...hourly, isContractor: false }), "근로시간")).toContain("월~금 14:00~22:00 (휴게 30분)");
+    expect(row(cert({ ...hourly, isContractor: true }), "근로시간")).toBeNull();
+  });
+
+  it("「업무 수행 일정」 줄은 어떤 계약의 증명서에도 없다", () => {
+    for (const over of [{}, ...contractors.map(([, o]) => o), { payScheme: "RATIO", ratioEmployee: true, baseWage: 0 }]) {
+      expect(cert(over as Partial<DocEmployee>)).not.toContain("업무 수행 일정");
+    }
   });
 });
 
