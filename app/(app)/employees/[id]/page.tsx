@@ -47,6 +47,7 @@ import {
   BIZ_INCOME_CONFIRM_NOTE,
 } from "@/lib/insured-wage";
 import { probationPayOf, probationPayOn } from "@/lib/probation-pay";
+import { certHours } from "@/lib/work-schedule-text";
 
 export const dynamic = "force-dynamic";
 
@@ -1060,6 +1061,12 @@ export default async function EmployeeDetail({ params }: { params: { id: string 
             <h2 className="font-bold text-slate-800 mb-3">증명서 발급</h2>
             <div className="flex flex-col gap-2">
               <DocButton endpoint="/api/documents/cert" body={{ employeeId: id, type: "CERT_EMPLOYMENT" }} label="재직증명서" promptPurpose />
+              {/* 재직증명서에는 계약서의 근로시간이 함께 적힌다(v1.84.0) — 근로시간표가 없으면 그 줄이 조용히 빠지므로 알린다 */}
+              {certHours(emp).kind === "NONE" && (
+                <p className="text-xs text-amber-700 break-keep">
+                  근로시간표가 없어 재직증명서에 근로시간 줄이 빠집니다 — 수정에서 근로시간표를 넣으면 적힙니다.
+                </p>
+              )}
               <DocButton endpoint="/api/documents/cert" body={{ employeeId: id, type: "CERT_CAREER" }} label="경력증명서" promptPurpose />
               {terminationType && (
                 <DocButton

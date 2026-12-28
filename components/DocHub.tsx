@@ -19,6 +19,11 @@ interface Emp {
   bizConfirm?: boolean;
   /** 계약 종료 시 확인서를 낼 수 있는가 — 퇴사(예정)일이 정해진 3.3% 근로계약자(퇴사(예정)일 무렵의 계약 기준) */
   bizFinal?: boolean;
+  /**
+   * 재직증명서에 근로시간이 어떻게 적히는가(lib/work-schedule-text.ts 의 certHours — 서식과 같은 판정).
+   * WORK = 「근로시간」 · SERVICE = 위탁계약이라 「업무 수행 일정」 · NONE = 근로시간표가 없어 줄이 빠진다
+   */
+  certHours?: "WORK" | "SERVICE" | "NONE";
 }
 
 export default function DocHub({ employees,today,initialEmployeeId='',initialDoc='' }: { employees: Emp[];today:string;initialEmployeeId?:string;initialDoc?:string }) {
@@ -52,7 +57,24 @@ export default function DocHub({ employees,today,initialEmployeeId='',initialDoc
           {!former && <DocCard title="신규입사 패키지" desc="근로계약서 + 복무서약서 + 개인정보동의서 + 임금공제동의서">
             <DocButton endpoint="/api/documents/newhire" body={{ employeeId: selected.id }} label="발급" className="btn-primary w-full" />
           </DocCard>}
-          <DocCard title="재직증명서" desc="용도 입력 후 발급">
+          <DocCard
+            title="재직증명서"
+            desc={
+              selected.certHours === "NONE" ? (
+                <>
+                  용도 입력 후 발급
+                  {/* 조용히 빠지지 않게 — 근로시간표가 없으면 증명서에 근로시간 줄이 없다 */}
+                  <span className="block mt-1 text-amber-700 break-keep">
+                    근로시간표가 없어 근로시간 줄이 빠집니다 — 직원 정보에 근로시간표를 넣으면 적힙니다
+                  </span>
+                </>
+              ) : selected.certHours === "SERVICE" ? (
+                "용도 입력 후 발급 · 위탁계약이라 근로시간 대신 「업무 수행 일정」으로 적힙니다"
+              ) : (
+                "용도 입력 후 발급 · 계약서의 근로시간이 함께 적힙니다"
+              )
+            }
+          >
             <DocButton endpoint="/api/documents/cert" body={{ employeeId: selected.id, type: "CERT_EMPLOYMENT" }} label="발급" className="btn-outline w-full" promptPurpose />
           </DocCard>
           <DocCard title="경력증명서" desc="근무이력 증명">
@@ -104,7 +126,7 @@ export default function DocHub({ employees,today,initialEmployeeId='',initialDoc
   );
 }
 
-function DocCard({ title, desc, children }: { title: string; desc: string; children: React.ReactNode }) {
+function DocCard({ title, desc, children }: { title: string; desc: React.ReactNode; children: React.ReactNode }) {
   return (
     <div className="border border-slate-200 rounded-xl p-4 flex flex-col">
       <div className="font-semibold text-sm text-slate-800">{title}</div>
