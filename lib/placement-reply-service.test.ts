@@ -9,6 +9,21 @@ const reply={id:'reply',threadId:id,replyTs:'1794447937.000001',versionTs:'17944
 const fetchMock=vi.fn();
 beforeEach(()=>{vi.resetAllMocks();vi.stubGlobal('fetch',fetchMock);fetchMock.mockResolvedValue({json:async()=>({ok:true,channel:'D1',ts:'1794447938.000001'})});mocks.db.placementSlackReply.updateMany.mockResolvedValue({count:1});mocks.db.placementSlackEvent.updateMany.mockResolvedValue({count:1});mocks.db.placementSlackEvent.findMany.mockResolvedValue([]);mocks.db.placementSlackReply.findMany.mockResolvedValue([]);mocks.db.placementSlackReply.findFirst.mockResolvedValue(null);});
 describe('placement delivery boundaries',()=>{
+ it('새 반배정 요청과 답변 전 담당자 변경에 운영진 답변 대기를 표시한다',async()=>{
+  mocks.db.placementSlackThread.findUnique.mockResolvedValueOnce(null).mockResolvedValueOnce(thread);
+  mocks.db.placementSlackThread.create.mockImplementation(async({data})=>({id,...data,rootTs:null}));
+  mocks.db.employee.findFirst.mockResolvedValueOnce({empNo:'001',slackUserId:'UOWNER'})
+   .mockResolvedValueOnce({active:true,department:'경영지원'})
+   .mockResolvedValueOnce({empNo:'002',slackUserId:'UNEW'});
+  await sendPlacementRequest({requestId:id,studentName:'학생',requestedBy:'staff',responsibleEmpNo:'001'},'반배정 요청',[]);
+  const posted=JSON.parse(fetchMock.mock.calls[0][1].body);
+  expect(posted.blocks[0].elements[0].text).toBe('담당 직원: <@UOWNER> · 운영진 답변 대기');
+  mocks.db.placementSlackThread.findUniqueOrThrow.mockResolvedValue({...thread,ownerEmpNo:'002',ownerSlackId:'UNEW'});
+  await handlePlacementAction({user:{id:'UMANAGER'},container:{channel_id:thread.channel,message_ts:thread.rootTs},actions:[{action_id:'placement_owner',block_id:`placement:${id}`,selected_user:'UNEW'}]});
+  const updated=JSON.parse(fetchMock.mock.calls.find(c=>String(c[0]).endsWith('chat.update'))![1].body);
+  expect(updated.blocks[0].elements[0].text).toBe('담당 직원: <@UNEW> · 운영진 답변 대기');
+  expect(updated.text).toContain('운영진 답변 대기');
+ });
  it('총점과 영역 점수가 같아도 답안지가 다르면 재시험 결과 댓글을 보낸다',async()=>{
   const resultId='a6aa6a58-49e0-4da7-9e11-52275f24bfa7',score={raw:94,max:100},areas=[{area:'독해',earned:21,possible:24}];
   const original={id,rootId:id,state:'sent',report:JSON.stringify({sourceScan:{id:'first'},score,areas})},current={id:resultId,rootId:id,state:'pending',report:JSON.stringify({sourceScan:{id:'second'},score,areas})};
