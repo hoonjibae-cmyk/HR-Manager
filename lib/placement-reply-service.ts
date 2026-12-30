@@ -21,6 +21,7 @@ async function omrOwner(id:string,imageId=id){
  if(!response.ok)throw Error(`OMR 담당자 조회 실패 (${response.status})`);
  return response.json() as Promise<{studentName:string;requestedBy:string;responsibleEmpNo:string|null;imageUrl:string}>;
 }
+const WAITING_FOR_REPLY='운영진 답변 대기';
 function rootBlocks(thread:PlacementSlackThread,status:string){
  const blocks=JSON.parse(thread.originalBlocks) as any[];
  return [...blocks,{type:'context',elements:[{type:'mrkdwn',text:`담당 직원: ${thread.ownerSlackId?`<@${thread.ownerSlackId}>`:'*지정 필요*'} · ${status}`} ]},placementOwnerAction(thread.id)];
@@ -37,7 +38,7 @@ async function refreshRoot(threadId:string){
   thread.originalBlocks=JSON.stringify(original);
   await prisma.placementSlackThread.update({where:{id:thread.id},data:{originalBlocks:thread.originalBlocks}});
  }
- const status=latest?.acknowledgedAt?'답변 확인 완료':latest?.state==='sent'?'답변 전달 완료 · 확인 대기':latest?.state==='uncertain'?'답변 발송 결과 확인 필요':latest?'답변 전달 대기':'원장 답변 대기';
+ const status=latest?.acknowledgedAt?'답변 확인 완료':latest?.state==='sent'?'답변 전달 완료 · 확인 대기':latest?.state==='uncertain'?'답변 발송 결과 확인 필요':latest?'답변 전달 대기':WAITING_FOR_REPLY;
  await api('chat.update',{channel:thread.channel,ts:thread.rootTs,text:`${thread.originalText}\n${status}`,blocks:rootBlocks(thread,status)});
 }
 export async function sendPlacementRequest(input:any,text:string,blocks:any[]){
@@ -71,7 +72,7 @@ export async function sendPlacementRequest(input:any,text:string,blocks:any[]){
  if(thread){const claim=await prisma.placementSlackThread.updateMany({where:{id:thread.id,state:'error'},data});if(!claim.count)return {delivered:null};thread={...thread,...data};}
  else {try{thread=await prisma.placementSlackThread.create({data:{id:input.requestId,...data}});}catch(error){if((error as any)?.code==='P2002')return {delivered:null};throw error;}}
  try{
-  const result=await api('chat.postMessage',{channel:PLACEMENT_CHANNEL,text,blocks:rootBlocks(thread,'원장 답변 대기'),client_msg_id:stableMessageId(`placement:${thread.id}`)});
+  const result=await api('chat.postMessage',{channel:PLACEMENT_CHANNEL,text,blocks:rootBlocks(thread,WAITING_FOR_REPLY),client_msg_id:stableMessageId(`placement:${thread.id}`)});
   await prisma.placementSlackThread.update({where:{id:thread.id},data:{rootTs:result.ts,state:'sent'}});
   if(input.resultId)await prisma.placementSlackResult.update({where:{id:input.resultId},data:{state:'sent',slackTs:result.ts}});
   return {delivered:true,channel:PLACEMENT_CHANNEL,ts:result.ts,imageIncluded:true};
